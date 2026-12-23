@@ -28,6 +28,7 @@ using std::wstring;
 // 需與 src/main.cpp 一致
 static const wchar_t* const kClass = L"OfficeCalendar_Main";
 static const int ID_TAB = 100, ID_YEAR = 110, ID_IMPORT = 111, ID_SC_AUTO = 139, ID_TRAY_EXIT = 952, ID_PV_SECOND = 161, ID_PV_VIEW = 162;
+static const int kTabCalendar = 0, kTabPreview = 1, kTabSchedule = 2;
 static const UINT WM_APP_SHOW_ = WM_APP + 3;
 
 static int g_fail = 0, g_pass = 0;
@@ -262,7 +263,9 @@ int wmain(int argc, wchar_t** argv) {
                 PostMessageW(dlg, WM_COMMAND, IDOK, 0);
             }
             Check(WaitFile(data + L"\\csv\\2027.csv", 10000), "CSV imported into data folder");
+            Check(SendMessageW(GetDlgItem(w, ID_TAB), TCM_GETCURSEL, 0, 0) == kTabCalendar, "calendar tab is first and selected on start");
             Check(WaitView(w, L"行事曆預覽 2027 上半年", 60000), "preview rendered in the window after import");
+            SendMessageW(GetDlgItem(w, ID_TAB), TCM_SETCURFOCUS, kTabPreview, 0);
             Check(Shot(w, build + L"\\shot_preview1.png"), "PrintWindow preview tab (first half)");
             PostMessageW(w, WM_COMMAND, ID_PV_SECOND, 0);
             Check(WaitView(w, L"下半年", 5000), "second-half button switches page");
@@ -272,9 +275,9 @@ int wmain(int argc, wchar_t** argv) {
             SetWindowPos(w, nullptr, 0, 0, 800, 600, SWP_NOMOVE | SWP_NOZORDER);
             Check(Shot(w, build + L"\\shot_preview_small.png"), "PrintWindow preview tab after resize");
             SetWindowPos(w, nullptr, 0, 0, before.right - before.left, before.bottom - before.top, SWP_NOMOVE | SWP_NOZORDER);
-            SendMessageW(GetDlgItem(w, ID_TAB), TCM_SETCURFOCUS, 1, 0);
+            SendMessageW(GetDlgItem(w, ID_TAB), TCM_SETCURFOCUS, kTabCalendar, 0);
             Check(Shot(w, build + L"\\shot_main.png"), "PrintWindow calendar tab");
-            SendMessageW(GetDlgItem(w, ID_TAB), TCM_SETCURFOCUS, 2, 0);
+            SendMessageW(GetDlgItem(w, ID_TAB), TCM_SETCURFOCUS, kTabSchedule, 0);
             Check(Shot(w, build + L"\\shot_schedule.png"), "PrintWindow schedule tab");
             Close(w);
         }
@@ -291,7 +294,7 @@ int wmain(int argc, wchar_t** argv) {
             Check(wcsstr(text, L"116") && wcsstr(text, L"2027"), "imported year persists after restart");
             Check(WaitView(w, L"行事曆預覽 2027", 60000), "preview rendered on startup");
 
-            SendMessageW(GetDlgItem(w, ID_TAB), TCM_SETCURFOCUS, 2, 0);
+            SendMessageW(GetDlgItem(w, ID_TAB), TCM_SETCURFOCUS, kTabSchedule, 0);
             SetForegroundWindow(w);
             SendMessageW(GetDlgItem(w, ID_SC_AUTO), BM_CLICK, 0, 0);
             Sleep(300);
@@ -341,7 +344,7 @@ int wmain(int argc, wchar_t** argv) {
             PostMessageW(w, WM_APP_SHOW_, 0, 0);
             Sleep(500);
             Check(IsWindowVisible(w) != 0, "tray 'show' makes the window visible");
-            SendMessageW(GetDlgItem(w, ID_TAB), TCM_SETCURFOCUS, 2, 0);
+            SendMessageW(GetDlgItem(w, ID_TAB), TCM_SETCURFOCUS, kTabSchedule, 0);
             Shot(w, build + L"\\shot_schedule_after.png");
             Close(w);
             Sleep(1000);
@@ -368,6 +371,7 @@ int wmain(int argc, wchar_t** argv) {
         if (w && tray) Check(!IsWindowVisible(w), "--tray window stays hidden with popup");
         if (w && !tray) {
             Check(WaitView(w, L"winget install Microsoft.Edge", 10000), "preview explains missing Edge");
+            SendMessageW(GetDlgItem(w, ID_TAB), TCM_SETCURFOCUS, kTabPreview, 0);
             Shot(w, build + L"\\shot_preview_noedge.png");
         }
         if (w) Close(w);

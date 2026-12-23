@@ -47,9 +47,9 @@ enum {
 
 const COLORREF kBlue = RGB(0, 120, 215), kGreen = RGB(16, 137, 62), kOrange = RGB(202, 80, 16),
                kPurple = RGB(136, 23, 152), kTeal = RGB(0, 130, 153), kGray = RGB(96, 96, 96);
-const COLORREF kTabColor[3] = { RGB(46, 125, 50), RGB(194, 24, 91), RGB(31, 58, 95) };
-const wchar_t* const kTabName[3] = { L"行事曆預覽", L"行事曆", L"排程" };
-enum { kPagePreview, kPageCalendar, kPageSchedule };
+const COLORREF kTabColor[3] = { RGB(194, 24, 91), RGB(46, 125, 50), RGB(31, 58, 95) };
+const wchar_t* const kTabName[3] = { L"行事曆", L"行事曆預覽", L"排程" };
+enum { kPageCalendar, kPagePreview, kPageSchedule };
 
 struct Settings {
     wstring outDir;
@@ -580,7 +580,7 @@ void BuildUi() {
     SetTxt(ID_OUTDIR, g_set.outDir);
     FillYears();
     RefreshSchedInfo();
-    ShowPage(kPagePreview);
+    ShowPage(kPageCalendar);
     EnableWindow(H(ID_SC_DAY), g_set.sched.weekly);
     Layout();
     RequestPreview();
