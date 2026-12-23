@@ -1,0 +1,35 @@
+# 建置產物
+build/
+*.obj
+*.exe
+*.pdb
+*.ilk
+*.res
+*.lib
+*.exp
+*.iobj
+*.ipdb
+*.idb
+
+# 根目錄的使用者資料與匯出結果
+/*.csv
+/*.html
+/*.pdf
+
+# 本機工具資料
+.claude/
+.vs/
+
+# 憑證與機敏檔案
+*.pfx
+*.p12
+*.pvk
+*.spc
+*.cer
+*.crt
+*.der
+*.key
+*.pem
+*.snk
+*.req
+.env*
