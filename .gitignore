@@ -37,3 +37,6 @@ build/
 *.snk
 *.req
 .env*
+/*.webp
+/*.png
+/*.jpg
