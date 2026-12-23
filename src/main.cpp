@@ -1,4 +1,4 @@
-// 辦公日曆表產生器（Win32 GUI）：匯入 CSV、匯出 HTML／PDF、排程、系統匣、命令列匯出
+// 辦公日曆表產生器（Win32 GUI）：匯入 CSV、程式內預覽、匯出 HTML／PDF、命令列匯出
 #include <windows.h>
 #include <commctrl.h>
 #include <commdlg.h>
@@ -14,7 +14,8 @@
 #include "calendar.h"
 #include "export.h"
 #include "preview.h"
-#include "sched.h"
+#include "store.h"
+#include "watermark.h"
 #include "version.h"
 
 #pragma comment(lib, "user32.lib")
@@ -33,117 +34,68 @@ namespace {
 const wchar_t* const kClass = L"OfficeCalendar_Main";
 const wchar_t* const kViewClass = L"OfficeCalendar_Preview";
 const wchar_t* const kTitle = L"辦公日曆表產生器";
-const UINT WM_APP_TRAY = WM_APP + 1, WM_APP_DONE = WM_APP + 2, WM_APP_SHOW = WM_APP + 3, WM_APP_ENV = WM_APP + 4, WM_APP_PREVIEW = WM_APP + 5;
+const UINT WM_APP_DONE = WM_APP + 2, WM_APP_SHOW = WM_APP + 3, WM_APP_ENV = WM_APP + 4, WM_APP_PREVIEW = WM_APP + 5, WM_APP_NOTICE = WM_APP + 6;
 
 enum {
     ID_TAB = 100,
     ID_YEAR = 110, ID_IMPORT, ID_OUTDIR, ID_BROWSE, ID_EXP_HTML, ID_EXP_PDF, ID_PREVIEW, ID_OPENDIR, ID_TOTALS,
-    ID_SC_EN = 130, ID_SC_MODE, ID_SC_DAY, ID_SC_HH, ID_SC_MM, ID_SC_SAVE, ID_SC_RUN, ID_SC_NEXT, ID_SC_LAST, ID_SC_AUTO,
     ID_STATUS = 150, ID_LOGO, ID_APPNAME, ID_VERSION,
-    ID_PV_FIRST = 160, ID_PV_SECOND, ID_PV_VIEW,
-    ID_TM_SCHED = 900,
-    ID_TRAY_SHOW = 950, ID_TRAY_RUN, ID_TRAY_EXIT
+    ID_PV_PREV = 160, ID_PV_NEXT, ID_PV_VIEW, ID_PV_MODE, ID_PV_RANGE,
+    ID_WM_IMPORT = 170, ID_WM_REMOVE, ID_WM_NAME, ID_WM_OPACITY, ID_WM_FIT, ID_DATAPATH
 };
 
 const COLORREF kBlue = RGB(0, 120, 215), kGreen = RGB(16, 137, 62), kOrange = RGB(202, 80, 16),
                kPurple = RGB(136, 23, 152), kTeal = RGB(0, 130, 153), kGray = RGB(96, 96, 96);
-const COLORREF kTabColor[3] = { RGB(194, 24, 91), RGB(46, 125, 50), RGB(31, 58, 95) };
-const wchar_t* const kTabName[3] = { L"行事曆", L"行事曆預覽", L"排程" };
-enum { kPageCalendar, kPagePreview, kPageSchedule };
+const COLORREF kTabColor[2] = { RGB(194, 24, 91), RGB(46, 125, 50) };
+const wchar_t* const kTabName[2] = { L"行事曆", L"行事曆預覽" };
+enum { kPageCalendar, kPagePreview };
 
-struct Settings {
-    wstring outDir;
-    int year = 0;
-    bool enabled = false;
-    oc::Sched sched;
-    long long lastSlot = 0;
-    wstring lastRun, lastResult;
+// 背景工作使用的底圖設定
+struct WmChoice {
+    bool use = false;
+    std::string bytes;
+    int opacity = oc::kOpacityDefault;
+    bool cover = true;
 };
 
 struct Job {
-    int year = 0;
+    bool hasCalendar = false;
+    oc::Calendar calendar;
     wstring outDir, edge;
-    bool html = false, pdf = false, record = false;   // record：排程／立即執行，需記錄結果
+    bool html = false, pdf = false;
+    WmChoice wm;
 };
 struct Preview {
     int year = 0;
-    std::vector<std::string> pages;   // 上半年、下半年的 BMP
+    std::vector<std::string> pages;   // 各頁的 BMP
+    int months = 6;                   // 每頁月數
     wstring message;                  // 沒有頁面時顯示的說明
 };
 struct JobResult {
     int code = 0;
-    bool record = false;
     wstring message;
 };
 
 HINSTANCE g_inst;
 HWND g_wnd, g_tab;
 HFONT g_font, g_fontBold;
-Settings g_set;
-wstring g_dataDir, g_exePath, g_edgeOverride;
-bool g_trayStart = false, g_balloonShown = false, g_exiting = false, g_busy = false;
+oc::AppData g_data;
+oc::Settings& g_set = g_data.settings;
+wstring g_dataDir, g_dataPath, g_exePath, g_edgeOverride, g_notice;
+bool g_fallback = false, g_readOnly = false;
+bool g_exiting = false, g_busy = false;
+HANDLE g_mutex = nullptr;                // 單一執行個體
 HANDLE g_worker = nullptr;
 std::mutex g_resMx;
 JobResult g_result;
-NOTIFYICONDATAW g_nid;
-UINT g_msgTaskbar = 0;
 std::vector<std::pair<HWND, int>> g_pageCtl;
 HANDLE g_pvWorker = nullptr;
 bool g_pvBusy = false, g_pvAgain = false;
-int g_half = 0;                       // 0 上半年、1 下半年
+const int kViewMonths[4] = { 1, 3, 6, 12 };
+int g_pvMonth = 0;                    // 目前顯示頁的第一個月（0 起）
 Preview g_preview, g_pvResult;        // g_pvResult 由背景執行緒寫入（g_resMx 保護）
 
 void RequestPreview();
-
-// ================= 設定（UTF-16LE INI） =================
-wstring IniPath() { return g_dataDir + L"\\settings.ini"; }
-wstring IniGet(const wchar_t* key) {
-    wchar_t b[2048];
-    GetPrivateProfileStringW(L"main", key, L"", b, 2048, IniPath().c_str());
-    return b;
-}
-int IniInt(const wchar_t* key, int def, int lo, int hi) {
-    wstring s = IniGet(key);
-    if (s.empty()) return def;
-    int v = _wtoi(s.c_str());
-    return v < lo || v > hi ? def : v;
-}
-void IniSet(const wchar_t* key, const wstring& v) { WritePrivateProfileStringW(L"main", key, v.c_str(), IniPath().c_str()); }
-
-void LoadSettings() {
-    if (!oc::FileExists(IniPath())) {
-        std::wstring err;
-        oc::AtomicWrite(IniPath(), std::string("\xFF\xFE", 2), err);   // BOM，讓 INI API 以 Unicode 讀寫
-    }
-    g_set.outDir = IniGet(L"outDir");
-    if (g_set.outDir.empty()) {
-        PWSTR p = nullptr;
-        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &p))) g_set.outDir = p;
-        CoTaskMemFree(p);
-    }
-    g_set.year = IniInt(L"year", 0, 1912, 2100);
-    g_set.enabled = IniInt(L"schedEnabled", 0, 0, 1) != 0;
-    g_set.sched.weekly = IniInt(L"weekly", 0, 0, 1) != 0;
-    g_set.sched.day = IniInt(L"weekday", 1, 0, 6);
-    g_set.sched.hh = IniInt(L"hour", 8, 0, 23);
-    g_set.sched.mm = IniInt(L"minute", 0, 0, 59);
-    g_set.lastSlot = _wtoi64(IniGet(L"lastSlot").c_str());
-    g_set.lastRun = IniGet(L"lastRun");
-    g_set.lastResult = IniGet(L"lastResult");
-}
-
-void SaveSettings() {
-    IniSet(L"outDir", g_set.outDir);
-    IniSet(L"year", std::to_wstring(g_set.year));
-    IniSet(L"schedEnabled", g_set.enabled ? L"1" : L"0");
-    IniSet(L"weekly", g_set.sched.weekly ? L"1" : L"0");
-    IniSet(L"weekday", std::to_wstring(g_set.sched.day));
-    IniSet(L"hour", std::to_wstring(g_set.sched.hh));
-    IniSet(L"minute", std::to_wstring(g_set.sched.mm));
-    IniSet(L"lastSlot", std::to_wstring(g_set.lastSlot));
-    IniSet(L"lastRun", g_set.lastRun);
-    IniSet(L"lastResult", g_set.lastResult);
-}
 
 // ================= 控制項工具 =================
 HWND H(int id) { return GetDlgItem(g_wnd, id); }
@@ -160,6 +112,29 @@ void ComboAdd(int id, const wstring& s) { SendMessageW(H(id), CB_ADDSTRING, 0, r
 bool Checked(int id) { return SendMessageW(H(id), BM_GETCHECK, 0, 0) == BST_CHECKED; }
 void SetChecked(int id, bool b) { SendMessageW(H(id), BM_SETCHECK, b ? BST_CHECKED : BST_UNCHECKED, 0); }
 void Status(const wstring& s) { SetTxt(ID_STATUS, s); }
+
+// ================= 資料檔 =================
+bool SaveSettings() {
+    wstring err;
+    if (g_readOnly) err = L"資料檔無法安全寫入";
+    else if (oc::SaveData(g_dataPath, g_data, err)) return true;
+    if (g_wnd) Status(L"儲存失敗：" + err);
+    return false;
+}
+
+void LoadSettings() {
+    bool fallback = false;
+    g_dataPath = oc::ChooseDataPath(g_exePath, g_dataDir, fallback);
+    g_fallback = fallback;
+    const oc::LoadState state = oc::LoadData(g_dataPath, g_dataDir, g_data, g_notice);
+    g_readOnly = state == oc::LoadState::Unreadable;
+    if (g_set.outDir.empty()) {
+        PWSTR p = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &p))) g_set.outDir = p;
+        CoTaskMemFree(p);
+    }
+    if (!g_readOnly && state != oc::LoadState::Loaded && !SaveSettings()) g_notice += L"\r\n無法建立資料檔：" + g_dataPath;
+}
 
 HWND Make(int page, const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id) {
     HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, x, y, w, h, g_wnd,
@@ -179,15 +154,14 @@ void ShowPage(int page) {
 
 // ================= 畫面更新 =================
 void RefreshTotals() {
-    if (!g_set.year) { SetTxt(ID_TOTALS, L"尚未匯入任何年度的 CSV，請按「匯入 CSV」"); return; }
-    oc::Calendar cal;
-    wstring err;
-    if (!oc::LoadCalendar(oc::StoredCsvPath(g_set.year), cal, err)) { SetTxt(ID_TOTALS, L"讀取失敗：" + err); return; }
-    SetTxt(ID_TOTALS, L"全年上班 " + std::to_wstring(cal.work) + L" 天／放假 " + std::to_wstring(cal.off) + L" 天");
+    const auto it = g_data.calendars.find(g_set.year);
+    if (it == g_data.calendars.end()) { SetTxt(ID_TOTALS, L"尚未匯入任何年度的 CSV，請按「匯入 CSV」"); return; }
+    SetTxt(ID_TOTALS, L"全年上班 " + std::to_wstring(it->second.work) + L" 天／放假 " + std::to_wstring(it->second.off) + L" 天");
 }
 
 void FillYears() {
-    std::vector<int> years = oc::StoredYears();
+    std::vector<int> years;
+    for (const auto& item : g_data.calendars) years.push_back(item.first);
     SendMessageW(H(ID_YEAR), CB_RESETCONTENT, 0, 0);
     int sel = -1;
     for (size_t i = 0; i < years.size(); i++) {
@@ -201,58 +175,10 @@ void FillYears() {
     RefreshTotals();
 }
 
-wstring FormatTicks(int64_t t) {
-    SYSTEMTIME st = oc::TicksToSystemTime(t);
-    wchar_t b[32];
-    swprintf_s(b, L"%04d-%02d-%02d %02d:%02d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
-    return b;
-}
-
-void RefreshSchedInfo() {
-    SetTxt(ID_SC_NEXT, L"下次執行：" + (g_set.enabled ? FormatTicks(oc::NextSlot(g_set.sched, oc::LocalNowTicks())) : wstring(L"（排程未啟用）")));
-    SetTxt(ID_SC_LAST, L"上次結果：" + (g_set.lastRun.empty() ? wstring(L"（尚未執行）") : g_set.lastRun + L"　" + g_set.lastResult));
-}
-
-// ================= 系統匣 =================
-void TrayAdd() {
-    g_nid = {};
-    g_nid.cbSize = sizeof g_nid;
-    g_nid.hWnd = g_wnd;
-    g_nid.uID = 1;
-    g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-    g_nid.uCallbackMessage = WM_APP_TRAY;
-    g_nid.hIcon = static_cast<HICON>(LoadImageW(g_inst, MAKEINTRESOURCEW(1), IMAGE_ICON,
-                                                GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));
-    wcscpy_s(g_nid.szTip, kTitle);
-    Shell_NotifyIconW(NIM_ADD, &g_nid);
-}
-
-void Balloon(const wstring& msg) {
-    NOTIFYICONDATAW n = g_nid;
-    n.uFlags = NIF_INFO;
-    n.dwInfoFlags = NIIF_INFO;
-    wcsncpy_s(n.szInfoTitle, kTitle, _TRUNCATE);
-    wcsncpy_s(n.szInfo, msg.c_str(), _TRUNCATE);
-    Shell_NotifyIconW(NIM_MODIFY, &n);
-}
-
 void ShowMain() {
     ShowWindow(g_wnd, SW_SHOW);
     ShowWindow(g_wnd, SW_RESTORE);
     SetForegroundWindow(g_wnd);
-}
-
-// ================= 開機自動啟動 =================
-const wchar_t* const kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-const wchar_t* const kRunValue = L"office-calendar";
-bool AutoGet() { return RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_REG_SZ, nullptr, nullptr, nullptr) == ERROR_SUCCESS; }
-void AutoSet(bool on) {
-    LSTATUS r;
-    if (on) {
-        wstring v = L"\"" + g_exePath + L"\" --tray";
-        r = RegSetKeyValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, REG_SZ, v.c_str(), static_cast<DWORD>((v.size() + 1) * sizeof(wchar_t)));
-    } else r = RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunKey, kRunValue);
-    Status(r == ERROR_SUCCESS ? (on ? L"已設定開機自動啟動" : L"已取消開機自動啟動") : L"設定開機自動啟動失敗：" + oc::Win32Message(static_cast<DWORD>(r)));
 }
 
 // ================= 檔案對話框 =================
@@ -275,15 +201,15 @@ bool PickFolder(wstring& out) {
     return ok;
 }
 
-bool PickCsv(wstring& out) {
+bool PickFile(const wchar_t* filter, const wchar_t* title, wstring& out) {
     wchar_t buf[2048] = L"";
     OPENFILENAMEW ofn = {};
     ofn.lStructSize = sizeof ofn;
     ofn.hwndOwner = g_wnd;
-    ofn.lpstrFilter = L"CSV 檔案 (*.csv)\0*.csv\0所有檔案\0*.*\0";
+    ofn.lpstrFilter = filter;
     ofn.lpstrFile = buf;
     ofn.nMaxFile = 2048;
-    ofn.lpstrTitle = L"匯入行事曆 CSV";
+    ofn.lpstrTitle = title;
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
     if (!GetOpenFileNameW(&ofn)) return false;
     out = buf;
@@ -292,7 +218,7 @@ bool PickCsv(wstring& out) {
 
 void ImportCsv() {
     wstring path, err;
-    if (!PickCsv(path)) return;
+    if (!PickFile(L"CSV 檔案 (*.csv)\0*.csv\0所有檔案\0*.*\0", L"匯入行事曆 CSV", path)) return;
     std::string bytes;
     oc::Calendar cal;
     if (!oc::ReadFileAll(path, bytes, err) || !oc::ParseCsv(bytes, cal, err)) {
@@ -300,29 +226,80 @@ void ImportCsv() {
         Status(L"匯入失敗");
         return;
     }
-    wstring target = oc::StoredCsvPath(cal.year);
-    if (oc::FileExists(target)) {
+    if (g_data.calendars.count(cal.year)) {
         wstring q = std::to_wstring(cal.year - 1911) + L" 年的資料已經匯入過，要以新檔案取代嗎？";
         if (MessageBoxW(g_wnd, q.c_str(), kTitle, MB_YESNO | MB_ICONQUESTION) != IDYES) return;
     }
-    if (!oc::AtomicWrite(target, bytes, err)) { MessageBoxW(g_wnd, err.c_str(), kTitle, MB_OK | MB_ICONWARNING); return; }
+    const oc::AppData before = g_data;
+    g_data.calendars[cal.year] = cal;
     g_set.year = cal.year;
+    if (!SaveSettings()) {
+        g_data = before;
+        MessageBoxW(g_wnd, (L"無法儲存匯入的資料：\r\n" + g_dataPath).c_str(), kTitle, MB_OK | MB_ICONWARNING);
+        return;
+    }
     FillYears();
-    SaveSettings();
     RequestPreview();
     Status(L"已匯入 " + std::to_wstring(cal.year - 1911) + L" 年行事曆");
+}
+
+// ================= 底圖（浮水印） =================
+WmChoice CurrentWm() { return { !g_set.wmName.empty(), g_data.wmBytes, g_set.wmOpacity, g_set.wmCover }; }
+
+// 驗證已保存的底圖；未設定時 wm 保持空指標
+bool LoadStoredWm(const WmChoice& choice, oc::Watermark& store, const oc::Watermark*& wm, wstring& err) {
+    wm = nullptr;
+    if (!choice.use) return true;
+    if (!oc::CheckImage(choice.bytes, store, err)) { err = L"底圖無法讀取，請重新匯入或移除底圖：" + err; return false; }
+    store.opacity = choice.opacity;
+    store.cover = choice.cover;
+    wm = &store;
+    return true;
+}
+
+void RefreshWm() {
+    SetTxt(ID_WM_NAME, g_set.wmName.empty() ? wstring(L"（未設定底圖）") : g_set.wmName);
+    EnableWindow(H(ID_WM_REMOVE), !g_set.wmName.empty());
+}
+
+void ImportWatermark() {
+    wstring path, err;
+    if (!PickFile(L"圖片 (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp)\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp\0所有檔案\0*.*\0", L"匯入底圖", path)) return;
+    oc::Watermark image;
+    if (!oc::LoadImageFile(path, image, err)) {
+        MessageBoxW(g_wnd, (L"匯入底圖失敗：\r\n" + err).c_str(), kTitle, MB_OK | MB_ICONWARNING);
+        Status(L"匯入底圖失敗");
+        return;
+    }
+    const oc::AppData before = g_data;
+    g_data.wmBytes = image.bytes;
+    g_set.wmName = path.substr(path.find_last_of(L"\\/") + 1);
+    if (!SaveSettings()) { g_data = before; return; }
+    RefreshWm();
+    RequestPreview();
+    Status(L"已匯入底圖 " + g_set.wmName);
+}
+
+void RemoveWatermark() {
+    const oc::AppData before = g_data;
+    g_data.wmBytes.clear();
+    g_set.wmName.clear();
+    if (!SaveSettings()) { g_data = before; return; }
+    RefreshWm();
+    RequestPreview();
+    Status(L"已移除底圖");
 }
 
 // ================= 背景匯出 =================
 unsigned __stdcall Worker(void* p) {
     std::unique_ptr<Job> job(static_cast<Job*>(p));
     JobResult r;
-    r.record = job->record;
-    oc::Calendar cal;
     wstring err;
-    if (!job->year) { r.code = oc::kExportBadCsv; r.message = L"尚未匯入 CSV"; }
-    else if (!oc::LoadCalendar(oc::StoredCsvPath(job->year), cal, err)) { r.code = oc::kExportBadCsv; r.message = err; }
-    else r.code = oc::ExportAll(cal, job->outDir, job->html, job->pdf, job->edge, r.message);
+    oc::Watermark store;
+    const oc::Watermark* wm = nullptr;
+    if (!job->hasCalendar) { r.code = oc::kExportBadCsv; r.message = L"尚未匯入 CSV"; }
+    else if (!LoadStoredWm(job->wm, store, wm, err)) { r.code = oc::kExportBadCsv; r.message = err; }
+    else r.code = oc::ExportAll(job->calendar, job->outDir, job->html, job->pdf, job->edge, r.message, wm);
     { std::lock_guard<std::mutex> lock(g_resMx); g_result = r; }
     PostMessageW(g_wnd, WM_APP_DONE, 0, 0);
     return 0;
@@ -330,20 +307,22 @@ unsigned __stdcall Worker(void* p) {
 
 void SetBusy(bool busy) {
     g_busy = busy;
-    for (int id : { ID_IMPORT, ID_EXP_HTML, ID_EXP_PDF, ID_PREVIEW, ID_SC_RUN }) EnableWindow(H(id), !busy);
+    for (int id : { ID_IMPORT, ID_EXP_HTML, ID_EXP_PDF, ID_PREVIEW, ID_WM_IMPORT }) EnableWindow(H(id), !busy);
 }
 
-void StartExport(bool html, bool pdf, bool record) {
+void StartExport(bool html, bool pdf) {
     if (g_busy) return;
     g_set.outDir = Txt(ID_OUTDIR);
     SaveSettings();
     std::unique_ptr<Job> job(new Job);
-    job->year = g_set.year;
+    const auto found = g_data.calendars.find(g_set.year);
+    job->hasCalendar = found != g_data.calendars.end();
+    if (job->hasCalendar) job->calendar = found->second;
     job->outDir = g_set.outDir;
     job->edge = g_edgeOverride;
     job->html = html;
     job->pdf = pdf;
-    job->record = record;
+    job->wm = CurrentWm();
     if (job->outDir.empty()) { Status(L"請先指定匯出資料夾"); return; }
     if (g_worker) { CloseHandle(g_worker); g_worker = nullptr; }
     SetBusy(true);
@@ -359,50 +338,49 @@ void OnDone() {
     { std::lock_guard<std::mutex> lock(g_resMx); r = g_result; }
     SetBusy(false);
     Status(r.message);
-    if (r.record) {
-        g_set.lastRun = FormatTicks(oc::LocalNowTicks());
-        g_set.lastResult = (r.code == oc::kExportOk ? L"成功：" : L"失敗：") + r.message;
-        SaveSettings();
-        RefreshSchedInfo();
-        if (r.code != oc::kExportOk) Balloon(L"匯出失敗：" + r.message);
-    } else if (r.code != oc::kExportOk) {
-        MessageBoxW(g_wnd, r.message.c_str(), kTitle, MB_OK | MB_ICONWARNING);
-    }
-}
-
-void SchedTick() {
-    if (!g_set.enabled || g_busy) return;
-    int64_t now = oc::LocalNowTicks(), slot = oc::LatestSlot(g_set.sched, now);
-    int64_t window = g_set.sched.weekly ? 7 * oc::kDayTicks : oc::kDayTicks;
-    if (slot > g_set.lastSlot && now - slot <= window) {
-        g_set.lastSlot = slot;   // 成功或失敗都不重跑同一個時段
-        SaveSettings();
-        StartExport(true, true, true);
-    }
+    if (r.code != oc::kExportOk) MessageBoxW(g_wnd, r.message.c_str(), kTitle, MB_OK | MB_ICONWARNING);
 }
 
 // ================= 程式內預覽 =================
 // 預覽區的視窗文字同時作為狀態（畫面訊息與測試用）
+wstring RangeText(int month, int months) {
+    if (months == 1) return std::to_wstring(month + 1) + L" 月";
+    if (months == 3) return L"第 " + std::to_wstring(month / 3 + 1) + L" 季（" + std::to_wstring(month + 1) + L"–" + std::to_wstring(month + 3) + L" 月）";
+    if (months == 6) return month ? L"下半年" : L"上半年";
+    return L"全年";
+}
+
 void UpdateView() {
+    const int months = g_set.previewMonths;
+    g_pvMonth = g_pvMonth / months * months;
+    const bool any = g_data.calendars.count(g_set.year) != 0;
     wstring t = g_preview.message;
-    if (!g_preview.pages.empty())
-        t = L"行事曆預覽 " + std::to_wstring(g_preview.year) + (g_half ? L" 下半年" : L" 上半年");
+    if (!g_preview.pages.empty()) t = L"行事曆預覽 " + std::to_wstring(g_preview.year) + L" " + RangeText(g_pvMonth, months);
     SetTxt(ID_PV_VIEW, t);
+    SetTxt(ID_PV_RANGE, any ? std::to_wstring(g_set.year - 1911) + L" 年 " + RangeText(g_pvMonth, months) : wstring());
+    SetTxt(ID_PV_PREV, months == 1 ? L"上個月" : months == 3 ? L"上一季" : months == 6 ? L"上半年" : L"上一頁");
+    SetTxt(ID_PV_NEXT, months == 1 ? L"下個月" : months == 3 ? L"下一季" : months == 6 ? L"下半年" : L"下一頁");
+    EnableWindow(H(ID_PV_PREV), any && g_pvMonth > 0);
+    EnableWindow(H(ID_PV_NEXT), any && g_pvMonth + months < 12);
     InvalidateRect(H(ID_PV_VIEW), nullptr, FALSE);
-    InvalidateRect(H(ID_PV_FIRST), nullptr, TRUE);
-    InvalidateRect(H(ID_PV_SECOND), nullptr, TRUE);
+    InvalidateRect(H(ID_PV_PREV), nullptr, TRUE);
+    InvalidateRect(H(ID_PV_NEXT), nullptr, TRUE);
 }
 
 struct PreviewJob {
     int year = 0;
+    oc::Calendar calendar;
     wstring edge;
+    WmChoice wm;
+    int months = 6;
 };
 
 void BuildPreview(const PreviewJob& job, Preview& out) {
-    oc::Calendar cal;
     std::string html, pdf;
     wstring warning, err;
-    if (!oc::LoadCalendar(oc::StoredCsvPath(job.year), cal, err) || !oc::RenderHtml(cal, html, warning, err)) {
+    oc::Watermark store;
+    const oc::Watermark* wm = nullptr;
+    if (!LoadStoredWm(job.wm, store, wm, err) || !oc::RenderHtml(job.calendar, html, warning, err, wm, job.months)) {
         out.message = L"預覽產生失敗：" + err;
         return;
     }
@@ -411,10 +389,12 @@ void BuildPreview(const PreviewJob& job, Preview& out) {
         out.message = L"找不到 Microsoft Edge，無法在程式內顯示預覽。\r\n請在命令提示字元執行：winget install Microsoft.Edge";
         return;
     }
+    // 頁數越多，單頁解析度越低，以控制記憶體用量
+    const unsigned width = job.months == 1 ? 1600 : job.months == 3 ? 2000 : job.months == 6 ? 2200 : 2600;
     wchar_t temp[MAX_PATH + 1];
     DWORD n = GetTempPathW(MAX_PATH + 1, temp);
     wstring path = wstring(temp, n <= MAX_PATH ? n : 0) + L"office-calendar_preview_" + std::to_wstring(GetCurrentProcessId()) + L".pdf";
-    if (!oc::ExportPdf(edge, html, path, err) || !oc::ReadFileAll(path, pdf, err) || !oc::RenderPdfPages(pdf, 2200, out.pages, err)) {
+    if (!oc::ExportPdf(edge, html, path, err) || !oc::ReadFileAll(path, pdf, err, 256 * 1024 * 1024) || !oc::RenderPdfPages(pdf, width, static_cast<unsigned>(12 / job.months), out.pages, err)) {
         out.pages.clear();
         out.message = L"預覽產生失敗：" + err;
     }
@@ -425,6 +405,7 @@ unsigned __stdcall PreviewWorker(void* p) {
     std::unique_ptr<PreviewJob> job(static_cast<PreviewJob*>(p));
     Preview r;
     r.year = job->year;
+    r.months = job->months;
     BuildPreview(*job, r);
     { std::lock_guard<std::mutex> lock(g_resMx); g_pvResult = std::move(r); }
     PostMessageW(g_wnd, WM_APP_PREVIEW, 0, 0);
@@ -435,7 +416,7 @@ unsigned __stdcall PreviewWorker(void* p) {
 void RequestPreview() {
     if (g_exiting) return;
     g_preview = Preview();
-    if (!g_set.year) {
+    if (!g_data.calendars.count(g_set.year)) {
         g_preview.message = L"尚未匯入 CSV，請到「行事曆」頁按「匯入 CSV」。";
         UpdateView();
         return;
@@ -446,7 +427,10 @@ void RequestPreview() {
     if (g_pvWorker) { CloseHandle(g_pvWorker); g_pvWorker = nullptr; }
     std::unique_ptr<PreviewJob> job(new PreviewJob);
     job->year = g_set.year;
+    job->calendar = g_data.calendars[g_set.year];
     job->edge = g_edgeOverride;
+    job->wm = CurrentWm();
+    job->months = g_set.previewMonths;
     unsigned tid = 0;
     g_pvWorker = reinterpret_cast<HANDLE>(_beginthreadex(nullptr, 0, PreviewWorker, job.get(), 0, &tid));
     if (g_pvWorker) { static_cast<void>(job.release()); g_pvBusy = true; }
@@ -473,10 +457,11 @@ LRESULT CALLBACK ViewProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         HBRUSH back = CreateSolidBrush(RGB(236, 239, 241));
         FillRect(dc, &r, back);
         DeleteObject(back);
-        if (static_cast<size_t>(g_half) < g_preview.pages.size()) {
+        const size_t page = static_cast<size_t>(g_pvMonth / g_preview.months);
+        if (page < g_preview.pages.size()) {
             RECT area = r;
             InflateRect(&area, -6, -6);
-            oc::DrawBmp(dc, g_preview.pages[static_cast<size_t>(g_half)], area);
+            oc::DrawBmp(dc, g_preview.pages[page], area);
         } else {
             HGDIOBJ of = SelectObject(dc, g_font);
             SetBkMode(dc, TRANSPARENT);
@@ -521,15 +506,18 @@ void BuildUi() {
                             8, 68, 624, 32, g_wnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_TAB)), g_inst, nullptr);
     SendMessageW(g_tab, WM_SETFONT, reinterpret_cast<WPARAM>(g_font), TRUE);
     TabCtrl_SetItemSize(g_tab, 110, 28);
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 2; i++) {
         TCITEMW t = {};
         t.mask = TCIF_TEXT;
         t.pszText = const_cast<LPWSTR>(kTabName[i]);
         TabCtrl_InsertItem(g_tab, i, &t);
     }
 
-    Button(kPagePreview, L"上半年", 24, 108, 100, ID_PV_FIRST);
-    Button(kPagePreview, L"下半年", 134, 108, 100, ID_PV_SECOND);
+    Label(kPagePreview, L"顯示", 24, 113, 40);
+    Combo(kPagePreview, 68, 110, 110, ID_PV_MODE);
+    Button(kPagePreview, L"上半年", 194, 108, 100, ID_PV_PREV);
+    Button(kPagePreview, L"下半年", 304, 108, 100, ID_PV_NEXT);
+    Make(kPagePreview, L"STATIC", L"", SS_LEFT, 420, 113, 200, 22, ID_PV_RANGE);
     Make(kPagePreview, kViewClass, L"", 0, 8, 146, 624, 220, ID_PV_VIEW);
 
     Label(kPageCalendar, L"年度", 24, 122, 90);
@@ -544,44 +532,35 @@ void BuildUi() {
     Button(kPageCalendar, L"開啟瀏覽器預覽", 372, 256, 116, ID_PREVIEW);
     Button(kPageCalendar, L"開啟資料夾", 498, 256, 116, ID_OPENDIR);
 
-    Label(kPageSchedule, L"定期匯出", 24, 116, 90);
-    Make(kPageSchedule, L"BUTTON", L"啟用排程", BS_AUTOCHECKBOX | WS_TABSTOP, 120, 114, 200, 24, ID_SC_EN);
-    Label(kPageSchedule, L"頻率", 24, 150, 90);
-    Combo(kPageSchedule, 120, 146, 100, ID_SC_MODE);
-    Combo(kPageSchedule, 232, 146, 100, ID_SC_DAY);
-    Label(kPageSchedule, L"時間", 24, 186, 90);
-    Combo(kPageSchedule, 120, 182, 70, ID_SC_HH);
-    Label(kPageSchedule, L"時", 196, 186, 24);
-    Combo(kPageSchedule, 232, 182, 70, ID_SC_MM);
-    Label(kPageSchedule, L"分", 308, 186, 24);
-    Button(kPageSchedule, L"儲存排程", 120, 218, 116, ID_SC_SAVE);
-    Button(kPageSchedule, L"立即執行", 246, 218, 116, ID_SC_RUN);
-    Make(kPageSchedule, L"STATIC", L"", SS_LEFT, 24, 262, 592, 22, ID_SC_NEXT);
-    Make(kPageSchedule, L"STATIC", L"", SS_LEFT | SS_NOPREFIX | SS_EDITCONTROL, 24, 286, 592, 58, ID_SC_LAST);
-    Make(kPageSchedule, L"BUTTON", L"開機自動啟動（啟動後隱藏至系統匣）", BS_AUTOCHECKBOX | WS_TABSTOP, 24, 352, 320, 24, ID_SC_AUTO);
+    Label(kPageCalendar, L"底圖浮水印", 24, 310, 90);
+    Button(kPageCalendar, L"匯入底圖", 120, 304, 116, ID_WM_IMPORT);
+    Button(kPageCalendar, L"移除底圖", 246, 304, 116, ID_WM_REMOVE);
+    Make(kPageCalendar, L"STATIC", L"", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, 374, 310, 250, 22, ID_WM_NAME);
+    Label(kPageCalendar, L"不透明度", 24, 352, 90);
+    Combo(kPageCalendar, 120, 348, 100, ID_WM_OPACITY);
+    Label(kPageCalendar, L"顯示方式", 246, 352, 70);
+    Combo(kPageCalendar, 322, 348, 100, ID_WM_FIT);
+
+    Make(kPageCalendar, L"STATIC", L"", SS_LEFT | SS_NOPREFIX | SS_PATHELLIPSIS, 24, 386, 600, 22, ID_DATAPATH);
+    SetTxt(ID_DATAPATH, (g_fallback ? L"設定檔（程式資料夾無法寫入）：" : L"設定檔：") + g_dataPath);
 
     Make(-1, L"STATIC", L"", SS_LEFT | SS_NOPREFIX | SS_PATHELLIPSIS, 24, 370, 600, 22, ID_STATUS);
 
-    ComboAdd(ID_SC_MODE, L"每日");
-    ComboAdd(ID_SC_MODE, L"每週");
-    for (const wchar_t* d : { L"週日", L"週一", L"週二", L"週三", L"週四", L"週五", L"週六" }) ComboAdd(ID_SC_DAY, d);
-    for (int i = 0; i < 60; i++) {
-        wchar_t b[8];
-        swprintf_s(b, L"%02d", i);
-        if (i < 24) ComboAdd(ID_SC_HH, b);
-        ComboAdd(ID_SC_MM, b);
+    for (int v = oc::kOpacityMin; v <= oc::kOpacityMax; v += 5) {
+        ComboAdd(ID_WM_OPACITY, std::to_wstring(v) + L"%");
+        if (v <= g_set.wmOpacity) SendMessageW(H(ID_WM_OPACITY), CB_SETCURSEL, static_cast<WPARAM>((v - oc::kOpacityMin) / 5), 0);
     }
-    SetChecked(ID_SC_EN, g_set.enabled);
-    SendMessageW(H(ID_SC_MODE), CB_SETCURSEL, g_set.sched.weekly ? 1 : 0, 0);
-    SendMessageW(H(ID_SC_DAY), CB_SETCURSEL, static_cast<WPARAM>(g_set.sched.day), 0);
-    SendMessageW(H(ID_SC_HH), CB_SETCURSEL, static_cast<WPARAM>(g_set.sched.hh), 0);
-    SendMessageW(H(ID_SC_MM), CB_SETCURSEL, static_cast<WPARAM>(g_set.sched.mm), 0);
-    SetChecked(ID_SC_AUTO, AutoGet());
+    ComboAdd(ID_WM_FIT, L"填滿");
+    ComboAdd(ID_WM_FIT, L"置中");
+    SendMessageW(H(ID_WM_FIT), CB_SETCURSEL, g_set.wmCover ? 0 : 1, 0);
+    RefreshWm();
+    for (int i = 0; i < 4; i++) {
+        ComboAdd(ID_PV_MODE, std::to_wstring(kViewMonths[i]) + L" 個月");
+        if (kViewMonths[i] == g_set.previewMonths) SendMessageW(H(ID_PV_MODE), CB_SETCURSEL, static_cast<WPARAM>(i), 0);
+    }
     SetTxt(ID_OUTDIR, g_set.outDir);
     FillYears();
-    RefreshSchedInfo();
     ShowPage(kPageCalendar);
-    EnableWindow(H(ID_SC_DAY), g_set.sched.weekly);
     Layout();
     RequestPreview();
 }
@@ -591,11 +570,12 @@ void DoExit() {
     if (g_exiting) return;
     g_exiting = true;
     ShowWindow(g_wnd, SW_HIDE);
-    Shell_NotifyIconW(NIM_DELETE, &g_nid);
-    if (g_worker) WaitForSingleObject(g_worker, 90000);
-    if (g_pvWorker) WaitForSingleObject(g_pvWorker, 90000);
     g_set.outDir = Txt(ID_OUTDIR);
     SaveSettings();
+    // 先放開單一執行個體鎖，等背景工作收尾時仍可再次啟動；之後不再寫入資料檔
+    if (g_mutex) { CloseHandle(g_mutex); g_mutex = nullptr; }
+    if (g_worker) WaitForSingleObject(g_worker, 90000);
+    if (g_pvWorker) WaitForSingleObject(g_pvWorker, 90000);
     DestroyWindow(g_wnd);
 }
 
@@ -610,21 +590,44 @@ void OnCommand(int id, int code) {
         }
         break;
     case ID_IMPORT: ImportCsv(); break;
-    case ID_PV_FIRST: g_half = 0; UpdateView(); break;
-    case ID_PV_SECOND: g_half = 1; UpdateView(); break;
+    case ID_WM_IMPORT: ImportWatermark(); break;
+    case ID_WM_REMOVE: RemoveWatermark(); break;
+    case ID_WM_OPACITY: case ID_WM_FIT:
+        if (code == CBN_SELCHANGE && ComboSel(ID_WM_OPACITY) >= 0 && ComboSel(ID_WM_FIT) >= 0) {
+            g_set.wmOpacity = oc::kOpacityMin + 5 * ComboSel(ID_WM_OPACITY);
+            g_set.wmCover = ComboSel(ID_WM_FIT) == 0;
+            SaveSettings();
+            if (!g_set.wmName.empty()) RequestPreview();
+        }
+        break;
+    case ID_PV_PREV:
+        if (g_pvMonth >= g_set.previewMonths) { g_pvMonth -= g_set.previewMonths; UpdateView(); }
+        break;
+    case ID_PV_NEXT:
+        if (g_pvMonth + g_set.previewMonths < 12) { g_pvMonth += g_set.previewMonths; UpdateView(); }
+        break;
+    case ID_PV_MODE:
+        if (code == CBN_SELCHANGE && ComboSel(ID_PV_MODE) >= 0) {
+            g_set.previewMonths = kViewMonths[ComboSel(ID_PV_MODE) % 4];
+            SaveSettings();
+            RequestPreview();
+        }
+        break;
     case ID_BROWSE: {
         wstring p;
         if (PickFolder(p)) { g_set.outDir = p; SetTxt(ID_OUTDIR, p); SaveSettings(); }
         break;
     }
-    case ID_EXP_HTML: StartExport(true, false, false); break;
-    case ID_EXP_PDF: StartExport(false, true, false); break;
+    case ID_EXP_HTML: StartExport(true, false); break;
+    case ID_EXP_PDF: StartExport(false, true); break;
     case ID_PREVIEW: {
-        oc::Calendar cal;
         std::string html;
         wstring warning, err, path = g_dataDir + L"\\preview.html";
-        if (!g_set.year) { Status(L"尚未匯入 CSV"); break; }
-        if (!oc::LoadCalendar(oc::StoredCsvPath(g_set.year), cal, err) || !oc::RenderHtml(cal, html, warning, err) || !oc::AtomicWrite(path, html, err)) {
+        const auto found = g_data.calendars.find(g_set.year);
+        if (found == g_data.calendars.end()) { Status(L"尚未匯入 CSV"); break; }
+        oc::Watermark store;
+        const oc::Watermark* wm = nullptr;
+        if (!LoadStoredWm(CurrentWm(), store, wm, err) || !oc::RenderHtml(found->second, html, warning, err, wm) || !oc::AtomicWrite(path, html, err)) {
             MessageBoxW(g_wnd, err.c_str(), kTitle, MB_OK | MB_ICONWARNING);
             break;
         }
@@ -640,54 +643,20 @@ void OnCommand(int id, int code) {
         else Status(L"資料夾尚不存在");
         break;
     }
-    case ID_SC_MODE:
-        if (code == CBN_SELCHANGE) EnableWindow(H(ID_SC_DAY), ComboSel(ID_SC_MODE) == 1);
-        break;
-    case ID_SC_SAVE:
-        g_set.enabled = Checked(ID_SC_EN);
-        g_set.sched.weekly = ComboSel(ID_SC_MODE) == 1;
-        g_set.sched.day = ComboSel(ID_SC_DAY);
-        g_set.sched.hh = ComboSel(ID_SC_HH);
-        g_set.sched.mm = ComboSel(ID_SC_MM);
-        g_set.lastSlot = oc::LatestSlot(g_set.sched, oc::LocalNowTicks());   // 儲存時不立即補跑
-        g_set.outDir = Txt(ID_OUTDIR);
-        SaveSettings();
-        RefreshSchedInfo();
-        Status(g_set.enabled ? L"排程已儲存" : L"排程已停用");
-        break;
-    case ID_SC_RUN: case ID_TRAY_RUN: StartExport(true, true, true); break;
-    case ID_SC_AUTO:
-        AutoSet(Checked(ID_SC_AUTO));
-        SetChecked(ID_SC_AUTO, AutoGet());
-        break;
-    case ID_TRAY_SHOW: ShowMain(); break;
-    case ID_TRAY_EXIT: DoExit(); break;
     default: break;
     }
-}
-
-void TrayMenu() {
-    HMENU m = CreatePopupMenu();
-    AppendMenuW(m, MF_STRING, ID_TRAY_SHOW, L"開啟主視窗");
-    AppendMenuW(m, MF_STRING, ID_TRAY_RUN, L"立即匯出");
-    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, ID_TRAY_EXIT, L"結束");
-    POINT pt;
-    GetCursorPos(&pt);
-    SetForegroundWindow(g_wnd);
-    TrackPopupMenu(m, TPM_RIGHTBUTTON, pt.x, pt.y, 0, g_wnd, nullptr);
-    DestroyMenu(m);
 }
 
 void DrawButton(const DRAWITEMSTRUCT* d) {
     COLORREF c = kGray;
     switch (d->CtlID) {
     case ID_IMPORT: c = kPurple; break;
-    case ID_EXP_HTML: case ID_SC_SAVE: c = kBlue; break;
-    case ID_EXP_PDF: case ID_SC_RUN: c = kGreen; break;
+    case ID_WM_IMPORT: c = RGB(121, 85, 72); break;
+    case ID_WM_REMOVE: c = RGB(196, 43, 28); break;
+    case ID_EXP_HTML: c = kBlue; break;
+    case ID_EXP_PDF: c = kGreen; break;
     case ID_PREVIEW: c = kOrange; break;
-    case ID_PV_FIRST: c = g_half == 0 ? kTeal : kGray; break;
-    case ID_PV_SECOND: c = g_half == 1 ? kTeal : kGray; break;
+    case ID_PV_PREV: case ID_PV_NEXT: c = kTeal; break;
     case ID_OPENDIR: c = kTeal; break;
     default: break;
     }
@@ -708,7 +677,7 @@ void DrawButton(const DRAWITEMSTRUCT* d) {
 }
 
 void DrawTab(const DRAWITEMSTRUCT* d) {
-    COLORREF c = kTabColor[d->itemID % 3];
+    COLORREF c = kTabColor[d->itemID % 2];
     bool sel = (d->itemState & ODS_SELECTED) != 0;
     if (!sel) c = RGB((GetRValue(c) + 510) / 3, (GetGValue(c) + 510) / 3, (GetBValue(c) + 510) / 3);
     HBRUSH b = CreateSolidBrush(c);
@@ -718,21 +687,15 @@ void DrawTab(const DRAWITEMSTRUCT* d) {
     SetBkMode(d->hDC, TRANSPARENT);
     SetTextColor(d->hDC, sel ? RGB(255, 255, 255) : RGB(30, 30, 30));
     RECT r = d->rcItem;
-    DrawTextW(d->hDC, kTabName[d->itemID % 3], -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(d->hDC, kTabName[d->itemID % 2], -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     SelectObject(d->hDC, old);
 }
 
 LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
-    if (g_msgTaskbar && m == g_msgTaskbar) { TrayAdd(); return 0; }
     switch (m) {
     case WM_CREATE:
         g_wnd = h;
         BuildUi();
-        TrayAdd();
-        SetTimer(h, ID_TM_SCHED, 20000, nullptr);
-        return 0;
-    case WM_TIMER:
-        if (w == ID_TM_SCHED && !g_exiting) { SchedTick(); RefreshSchedInfo(); }
         return 0;
     case WM_APP_DONE: OnDone(); return 0;
     case WM_APP_PREVIEW: OnPreviewDone(); return 0;
@@ -746,22 +709,19 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_APP_SHOW: ShowMain(); return 0;
+    case WM_APP_NOTICE:
+        MessageBoxW(IsWindowVisible(h) ? h : nullptr, g_notice.c_str(), kTitle, MB_OK | MB_ICONWARNING);
+        return 0;
     case WM_APP_ENV: {
         const wchar_t* msg = L"找不到 Microsoft Edge，無法匯出 PDF（HTML 匯出仍可使用）。\r\n\r\n請在命令提示字元執行下列指令安裝：\r\nwinget install Microsoft.Edge";
-        if (g_trayStart) Balloon(L"找不到 Microsoft Edge，無法匯出 PDF。安裝指令：winget install Microsoft.Edge");
         MessageBoxW(IsWindowVisible(h) ? h : nullptr, msg, kTitle, MB_OK | MB_ICONWARNING);
         return 0;
     }
-    case WM_APP_TRAY:
-        if (LOWORD(l) == WM_LBUTTONUP || LOWORD(l) == WM_LBUTTONDBLCLK) ShowMain();
-        else if (LOWORD(l) == WM_RBUTTONUP || LOWORD(l) == WM_CONTEXTMENU) TrayMenu();
-        return 0;
     case WM_NOTIFY: {
         const NMHDR* n = reinterpret_cast<const NMHDR*>(l);
         if (n->idFrom == ID_TAB && n->code == TCN_SELCHANGE) {
             int page = TabCtrl_GetCurSel(g_tab);
             ShowPage(page);
-            if (page == kPageSchedule) { SetChecked(ID_SC_AUTO, AutoGet()); RefreshSchedInfo(); }
         }
         return 0;
     }
@@ -783,12 +743,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_WINDOW));
     }
     case WM_COMMAND: OnCommand(LOWORD(w), HIWORD(w)); return 0;
-    case WM_CLOSE:
-        if (g_set.enabled) {
-            ShowWindow(h, SW_HIDE);
-            if (!g_balloonShown) { g_balloonShown = true; Balloon(L"排程啟用中，程式已縮到系統匣繼續待命；要結束請在圖示上按右鍵選「結束」。"); }
-        } else DoExit();
-        return 0;
+    case WM_CLOSE: DoExit(); return 0;
     case WM_ENDSESSION:
         if (w) DoExit();
         return 0;
@@ -814,11 +769,18 @@ void CliPrint(const wstring& s) {
     }
 }
 
-int CliExport(const wstring& csv, const wstring& outDir) {
+int CliExport(const wstring& csv, const wstring& outDir, const wstring& image, int opacity) {
     oc::Calendar cal;
     wstring err;
     if (!oc::LoadCalendar(csv, cal, err)) { CliPrint(L"CSV 錯誤：" + err); return oc::kExportBadCsv; }
-    int code = oc::ExportAll(cal, outDir, true, true, g_edgeOverride, err);
+    oc::Watermark store;
+    const oc::Watermark* wm = nullptr;
+    if (!image.empty()) {
+        if (!oc::LoadImageFile(image, store, err)) { CliPrint(L"底圖錯誤：" + err); return oc::kExportBadCsv; }
+        store.opacity = opacity;
+        wm = &store;
+    }
+    int code = oc::ExportAll(cal, outDir, true, true, g_edgeOverride, err, wm);
     CliPrint(err);
     return code;
 }
@@ -836,26 +798,36 @@ int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
 
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    wstring csv, outDir;
-    bool cli = false, bad = false;
+    wstring csv, outDir, image;
+    int opacity = oc::kOpacityDefault;
+    bool cli = false, bad = false, wmArgs = false;
     for (int i = 1; argv && i < argc; i++) {
-        if (!wcscmp(argv[i], L"--tray")) g_trayStart = true;
+        if (!wcscmp(argv[i], L"--tray")) continue;   // 舊版開機啟動參數，忽略
         else if (!wcscmp(argv[i], L"--edge") && i + 1 < argc) g_edgeOverride = argv[++i];
         else if (!wcscmp(argv[i], L"--export") && i + 2 < argc) { cli = true; csv = argv[++i]; outDir = argv[++i]; }
+        else if (!wcscmp(argv[i], L"--watermark") && i + 1 < argc) { image = argv[++i]; wmArgs = true; if (image.empty()) bad = true; }
+        else if (!wcscmp(argv[i], L"--opacity") && i + 1 < argc) {
+            wchar_t* end = nullptr;
+            const long v = wcstol(argv[++i], &end, 10);
+            wmArgs = true;
+            if (end == argv[i] || *end || v < oc::kOpacityMin || v > oc::kOpacityMax) bad = true;
+            else opacity = static_cast<int>(v);
+        }
         else bad = true;
     }
+    if (wmArgs && !cli) bad = true;
     if (argv) LocalFree(argv);
     if (bad) {
-        CliPrint(L"用法：office-calendar_x64.exe [--tray] [--edge <msedge.exe>] [--export <CSV> <輸出資料夾>]");
+        CliPrint(L"用法：office-calendar_x64.exe [--edge <msedge.exe>] [--export <CSV> <輸出資料夾> [--watermark <圖檔>] [--opacity 5-60]]");
         return oc::kExportBadCsv;
     }
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE))) return 1;
-    if (cli) return CliExport(csv, outDir);
+    if (cli) return CliExport(csv, outDir, image, opacity);
 
-    HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\office-calendar-single-instance");
-    if (mutex && GetLastError() == ERROR_ALREADY_EXISTS) {   // 已有執行中的程式：喚醒它
+    g_mutex = CreateMutexW(nullptr, TRUE, L"Local\\office-calendar-single-instance");
+    if (g_mutex && GetLastError() == ERROR_ALREADY_EXISTS) {   // 已有執行中的程式：喚醒它
         HWND other = FindWindowW(kClass, nullptr);
-        if (other && !g_trayStart) {
+        if (other) {
             DWORD pid = 0;
             GetWindowThreadProcessId(other, &pid);
             AllowSetForegroundWindow(pid);
@@ -875,7 +847,6 @@ int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
     InitCommonControlsEx(&ic);
     g_font = CreateFontW(-14, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft JhengHei UI");
     g_fontBold = CreateFontW(-14, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft JhengHei UI");
-    g_msgTaskbar = RegisterWindowMessageW(L"TaskbarCreated");
 
     WNDCLASSEXW wc = { sizeof wc };
     wc.lpfnWndProc = WndProc;
@@ -905,7 +876,9 @@ int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
     HWND wnd = CreateWindowExW(0, kClass, kTitle, style, work.left + (work.right - work.left - ww) / 2,
                                work.top + (work.bottom - work.top - wh) / 2, ww, wh, nullptr, nullptr, hi, nullptr);
     if (!wnd) return 1;
-    if (!g_trayStart) { ShowWindow(wnd, SW_SHOW); UpdateWindow(wnd); }
+    ShowWindow(wnd, SW_SHOW);
+    UpdateWindow(wnd);
+    if (!g_notice.empty()) PostMessageW(wnd, WM_APP_NOTICE, 0, 0);
     if (oc::FindEdge(g_edgeOverride).empty()) PostMessageW(wnd, WM_APP_ENV, 0, 0);   // 啟動環境檢查
 
     MSG msg;

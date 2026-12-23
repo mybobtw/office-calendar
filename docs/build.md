@@ -17,7 +17,7 @@ winget install Microsoft.VisualStudio.2022.BuildTools --override "--add Microsof
 | `build.bat test` | 核心邏輯測試（含與基準 HTML 逐位元組比對） |
 | `build.bat lint` | MSVC `/analyze` |
 | `build.bat audit` | 檢查 x64、靜態 CRT、禁止的匯入；匯入清單存 `build\imports.txt` |
-| `build.bat guitest` | 實際操作介面的整合測試（會暫時寫入再移除開機啟動機碼） |
+| `build.bat guitest` | 實際操作介面的整合測試（以 `build\guitest_data` 中的執行檔複本進行，不碰 `build\` 的 XML） |
 | `build.bat icon` | 由 `book.svg` 重新產生 `src\app.ico` |
 | `build.bat lunar` | 由 .NET `ChineseLunisolarCalendar` 重新產生 `src\lunar_table.inc` 並逐日比對 |
 
@@ -34,7 +34,9 @@ winget install Microsoft.VisualStudio.2022.BuildTools --override "--add Microsof
 | `src\calendar.*` | CSV、農曆、節氣、HTML |
 | `src\export.*` | 檔案寫入、Edge 匯出 PDF |
 | `src\preview.*` | 以 Windows.Data.Pdf 顯示預覽 |
-| `src\main.cpp` | 介面、系統匣、排程、命令列 |
+| `src\watermark.*` | 底圖驗證（WIC）與嵌入 |
+| `src\store.*` | XML 資料檔（XmlLite）與舊資料轉入 |
+| `src\main.cpp` | 介面、命令列 |
 | `src\tools\` | 建置工具（圖示、農曆資料表） |
 | `src\tests\` | 測試與測試資料 |
 
@@ -58,7 +60,7 @@ build.bat
 ## 安全檢查（木馬行為）
 
 - 程式沒有任何網路程式碼；`build.bat audit` 確認未匯入網路、程式注入、鍵盤攔截相關函式
-- 寫入範圍僅限：`%APPDATA%\office-calendar\`、使用者指定的匯出資料夾、系統暫存資料夾、開機啟動機碼（使用者勾選時）
+- 寫入範圍僅限：執行檔資料夾中的 XML 資料檔、`%APPDATA%\office-calendar\`、使用者指定的匯出資料夾、系統暫存資料夾；不寫入登錄機碼，不常駐背景
 - 唯一啟動的外部程式是 Microsoft Edge（無介面模式匯出 PDF，停用擴充功能與背景連線，隨工作物件一併結束），以及使用者按下按鈕時由系統開啟預覽檔或資料夾
 - 可用 Defender 掃描：
 
@@ -70,10 +72,18 @@ build.bat
 
 1. 工作目錄乾淨並已提交。
 2. 設定 `SIGN_SHA1` 後執行 `build.bat`，再執行 `build.bat audit`、Defender 掃描與 `signtool verify /pa /v`。
-3. 建立 GitHub Release，附上 `build\office-calendar_x64.exe` 與 `.sha256`，標籤使用檔案版本號。
+3. 建立 GitHub Release，附上 `build\office-calendar_x64.exe` 與 `.sha256`（不得附上 `build\` 中的 XML，內含使用者資料），標籤使用檔案版本號。
 
 ## 更新紀錄
+
+### 第二版
+
+- 新增底圖（浮水印）：匯入、移除、不透明度、填滿／置中；命令列 `--watermark`、`--opacity`
+- 資料與設定改存與執行檔同主檔名的 XML，舊版 ini／CSV 自動轉入
+- 預覽可選每頁 1、3、6、12 個月
+- 移除排程、系統匣與開機自動啟動；關閉視窗即結束程式
 
 ### 首版
 
 - 匯入 CSV、程式內預覽、匯出 HTML／PDF、排程、系統匣、開機自動啟動、命令列匯出
+- 頁籤順序調整為「行事曆」在前

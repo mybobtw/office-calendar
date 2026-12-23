@@ -49,7 +49,7 @@ if exist "%EXE%" del /q "%EXE%"
 if exist "%EXE%" echo [error] cannot replace %EXE%. Exit the program from the tray icon first.& goto fail
 rc /nologo /c65001 /i build\obj /fo build\obj\app.res src\app.rc
 if errorlevel 1 goto fail
-cl %CF% /Fo:build\obj\ /Fe:%EXE% src\main.cpp src\export.cpp src\calendar.cpp src\preview.cpp build\obj\app.res /link /MACHINE:X64 /SUBSYSTEM:WINDOWS /MANIFEST:EMBED /MANIFESTUAC:"level='asInvoker' uiAccess='false'" /OPT:REF /OPT:ICF /GUARD:CF
+cl %CF% /Fo:build\obj\ /Fe:%EXE% src\main.cpp src\export.cpp src\calendar.cpp src\preview.cpp src\watermark.cpp src\store.cpp build\obj\app.res /link /MACHINE:X64 /SUBSYSTEM:WINDOWS /MANIFEST:EMBED /MANIFESTUAC:"level='asInvoker' uiAccess='false'" /OPT:REF /OPT:ICF /GUARD:CF
 if errorlevel 1 goto fail
 if not defined SIGN_SHA1 goto nosign
 set "SIGNTOOL="
@@ -72,7 +72,7 @@ echo OK: %EXE%
 exit /b 0
 
 :test
-cl %CF% /Fo:build\obj\ /Fe:build\calendar_test.exe src\tests\calendar_test.cpp src\calendar.cpp src\export.cpp /link /MACHINE:X64 /SUBSYSTEM:CONSOLE /GUARD:CF
+cl %CF% /Fo:build\obj\ /Fe:build\calendar_test.exe src\tests\calendar_test.cpp src\calendar.cpp src\export.cpp src\watermark.cpp src\store.cpp /link /MACHINE:X64 /SUBSYSTEM:CONSOLE /GUARD:CF
 if errorlevel 1 goto fail
 build\calendar_test.exe src\tests\data
 exit /b %errorlevel%
@@ -80,14 +80,14 @@ exit /b %errorlevel%
 :lint
 if not exist build\obj\lint mkdir build\obj\lint
 rem Angle-bracket (SDK) headers are treated as external so their own analyzer notes are not reported.
-cl %CF% /analyze /external:anglebrackets /external:W0 /analyze:external- /c /Fo:build\obj\lint\ src\main.cpp src\export.cpp src\calendar.cpp src\preview.cpp src\tools\make_ico.cpp src\tests\calendar_test.cpp src\tests\gui_test.cpp
+cl %CF% /analyze /external:anglebrackets /external:W0 /analyze:external- /c /Fo:build\obj\lint\ src\main.cpp src\export.cpp src\calendar.cpp src\preview.cpp src\watermark.cpp src\store.cpp src\tools\make_ico.cpp src\tests\calendar_test.cpp src\tests\gui_test.cpp
 if errorlevel 1 goto fail
 echo lint ok
 exit /b 0
 
 :guitest
 if not exist "%EXE%" echo [error] build the program first.& goto fail
-cl %CF% /Fo:build\obj\ /Fe:build\gui_test.exe src\tests\gui_test.cpp /link /MACHINE:X64 /SUBSYSTEM:CONSOLE /GUARD:CF
+cl %CF% /Fo:build\obj\ /Fe:build\gui_test.exe src\tests\gui_test.cpp src\calendar.cpp src\export.cpp src\watermark.cpp src\store.cpp /link /MACHINE:X64 /SUBSYSTEM:CONSOLE /GUARD:CF
 if errorlevel 1 goto fail
 build\gui_test.exe "%CD%\%EXE%" "%CD%\build" "%CD%\src\tests\data\2027.csv"
 exit /b %errorlevel%

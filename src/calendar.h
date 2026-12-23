@@ -5,6 +5,8 @@
 
 namespace oc {
 
+struct Watermark;
+
 struct Day {
     int m = 0, d = 0;
     bool off = false;          // 是否放假（CSV 值 2）
@@ -35,8 +37,9 @@ bool LunarOf(int year, int month, int day, LunarDate& out);
 std::vector<Term> SolarTerms(int year, double& marginMinutes);
 // 每天的小字標籤（農曆日／月首／節氣），索引為「一年中的第幾天」(0 起)
 bool SubLabels(int year, std::vector<std::vector<std::wstring>>& out, double& marginMinutes, std::wstring& err);
-// 產生 UTF-8（無 BOM）、CRLF 的 HTML
-bool RenderHtml(const Calendar& cal, std::string& html, std::wstring& warning, std::wstring& err);
+// 產生 UTF-8（無 BOM）、CRLF 的 HTML；wm 不為空時加上底圖。
+// monthsPerPage（1、3、6、12）只供程式內預覽使用，匯出固定為 6。
+bool RenderHtml(const Calendar& cal, std::string& html, std::wstring& warning, std::wstring& err, const Watermark* wm = nullptr, int monthsPerPage = 6);
 std::string Utf8(const std::wstring& s);
 
 }  // namespace oc

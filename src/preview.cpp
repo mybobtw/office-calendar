@@ -32,7 +32,7 @@ void Render(const std::string& pdf, unsigned width, std::vector<std::string>& pa
     input.Seek(0);
 
     PdfDocument doc = PdfDocument::LoadFromStreamAsync(input).get();
-    for (uint32_t i = 0; i < doc.PageCount() && i < 2; i++) {
+    for (uint32_t i = 0; i < doc.PageCount(); i++) {
         PdfPage page = doc.GetPage(i);
         InMemoryRandomAccessStream output;
         PdfPageRenderOptions options;
@@ -52,7 +52,7 @@ void Render(const std::string& pdf, unsigned width, std::vector<std::string>& pa
 
 }  // namespace
 
-bool RenderPdfPages(const std::string& pdf, unsigned width, std::vector<std::string>& pages, std::wstring& err) {
+bool RenderPdfPages(const std::string& pdf, unsigned width, unsigned count, std::vector<std::string>& pages, std::wstring& err) {
     pages.clear();
     bool ok = false;
     try {
@@ -63,7 +63,7 @@ bool RenderPdfPages(const std::string& pdf, unsigned width, std::vector<std::str
     }
     try {
         Render(pdf, width, pages);
-        ok = pages.size() == 2;
+        ok = pages.size() == count;
         if (!ok) err = L"PDF 頁數不符";
     } catch (const winrt::hresult_error& e) {
         err = e.message().c_str();

@@ -3,7 +3,6 @@
 #include <windows.h>
 #include <shlobj.h>
 #include <shlwapi.h>
-#include <algorithm>
 
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "shlwapi.lib")
@@ -26,11 +25,11 @@ bool FileExists(const std::wstring& path) {
     return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-bool ReadFileAll(const std::wstring& path, std::string& out, std::wstring& err) {
+bool ReadFileAll(const std::wstring& path, std::string& out, std::wstring& err, size_t maxBytes) {
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) { err = L"無法開啟檔案：" + Win32Message(GetLastError()); return false; }
     LARGE_INTEGER size = {};
-    if (!GetFileSizeEx(h, &size) || size.QuadPart > 16 * 1024 * 1024) { CloseHandle(h); err = L"檔案過大或無法讀取"; return false; }
+    if (!GetFileSizeEx(h, &size) || static_cast<unsigned long long>(size.QuadPart) > maxBytes) { CloseHandle(h); err = L"檔案過大或無法讀取"; return false; }
     out.assign(static_cast<size_t>(size.QuadPart), '\0');
     DWORD got = 0;
     bool ok = out.empty() || (ReadFile(h, &out[0], static_cast<DWORD>(out.size()), &got, nullptr) && got == out.size());
@@ -73,24 +72,7 @@ std::wstring DataDir() {
     if (base.empty()) return std::wstring();
     std::wstring dir = base + L"\\office-calendar";
     CreateDirectoryW(dir.c_str(), nullptr);
-    CreateDirectoryW((dir + L"\\csv").c_str(), nullptr);
     return dir;
-}
-
-std::wstring StoredCsvPath(int year) { return DataDir() + L"\\csv\\" + std::to_wstring(year) + L".csv"; }
-
-std::vector<int> StoredYears() {
-    std::vector<int> years;
-    WIN32_FIND_DATAW fd;
-    HANDLE f = FindFirstFileW((DataDir() + L"\\csv\\*.csv").c_str(), &fd);
-    if (f == INVALID_HANDLE_VALUE) return years;
-    do {
-        int y = _wtoi(fd.cFileName);
-        if (y >= 1912 && y <= 2100 && std::to_wstring(y) + L".csv" == fd.cFileName) years.push_back(y);
-    } while (FindNextFileW(f, &fd));
-    FindClose(f);
-    std::sort(years.begin(), years.end());
-    return years;
 }
 
 bool LoadCalendar(const std::wstring& csvPath, Calendar& cal, std::wstring& err) {
@@ -230,10 +212,10 @@ bool ExportPdf(const std::wstring& edge, const std::string& html, const std::wst
 }
 
 int ExportAll(const Calendar& cal, const std::wstring& outDir, bool html, bool pdf,
-              const std::wstring& edgeOverride, std::wstring& message) {
+              const std::wstring& edgeOverride, std::wstring& message, const Watermark* wm) {
     std::string page;
     std::wstring warning, err;
-    if (!RenderHtml(cal, page, warning, err)) { message = err; return kExportHtmlFail; }
+    if (!RenderHtml(cal, page, warning, err, wm)) { message = err; return kExportHtmlFail; }
 
     std::wstring dir(32768, L'\0');
     DWORD n = GetFullPathNameW(outDir.c_str(), static_cast<DWORD>(dir.size()), &dir[0], nullptr);

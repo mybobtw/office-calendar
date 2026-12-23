@@ -10,12 +10,10 @@ enum ExportCode { kExportOk = 0, kExportBadCsv = 2, kExportPdfFail = 3, kExportH
 
 std::wstring Win32Message(unsigned long code);
 bool FileExists(const std::wstring& path);
-bool ReadFileAll(const std::wstring& path, std::string& out, std::wstring& err);
+bool ReadFileAll(const std::wstring& path, std::string& out, std::wstring& err, size_t maxBytes = 16 * 1024 * 1024);
 bool AtomicWrite(const std::wstring& path, const std::string& bytes, std::wstring& err);
 
 std::wstring DataDir();                                   // %APPDATA%\office-calendar（自動建立）
-std::wstring StoredCsvPath(int year);                     // csv\<year>.csv
-std::vector<int> StoredYears();
 bool LoadCalendar(const std::wstring& csvPath, Calendar& cal, std::wstring& err);
 
 std::wstring FindEdge(const std::wstring& overridePath);  // 找不到回傳空字串
@@ -23,6 +21,6 @@ bool ExportPdf(const std::wstring& edge, const std::string& html, const std::wst
 
 // 將行事曆匯出到 outDir，回傳 ExportCode；message 為結果說明
 int ExportAll(const Calendar& cal, const std::wstring& outDir, bool html, bool pdf,
-              const std::wstring& edgeOverride, std::wstring& message);
+              const std::wstring& edgeOverride, std::wstring& message, const Watermark* wm = nullptr);
 
 }  // namespace oc

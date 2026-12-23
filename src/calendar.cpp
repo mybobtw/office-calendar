@@ -1,5 +1,6 @@
 // 行事曆核心實作
 #include "calendar.h"
+#include "watermark.h"
 #include <windows.h>
 #include <math.h>
 #include <algorithm>
@@ -332,9 +333,52 @@ em { font-style: normal; font-weight: bold; color: #c2185b; }
 @media screen { body { background: #eceff1; } article { background: #fff; margin: 12px auto; } }
 </style></head><body>)css";
 
+// 1、3、12 個月版面的覆寫樣式（6 個月即匯出版面，不需覆寫）
+static const wchar_t* LayoutStyle(int months) {
+    switch (months) {
+    case 1: return LR"css(<style>
+main { grid-template: minmax(0, 1fr) / 1fr; }
+h2 { height: 54px; font-size: 34px; padding: 0 24px; }
+s { font-size: 20px; width: 120px; }
+.grid { grid-auto-rows: 86px; gap: 3px 6px; padding: 3px 10px; }
+.wk { grid-auto-rows: 36px; font-size: 22px; }
+u { line-height: 34px; }
+.grid b { font-size: 36px; line-height: 40px; }
+.grid small { font-size: 20px; line-height: 21px; }
+footer { font-size: 20px; line-height: 26px; }
+footer span { margin-right: 20px; }
+</style>)css";
+    case 3: return LR"css(<style>
+main { grid-template: minmax(0, 1fr) / repeat(3, 1fr); }
+h2 { height: 40px; font-size: 24px; }
+s { font-size: 14px; width: 62px; }
+.grid { grid-auto-rows: 84px; gap: 2px; padding: 2px 4px; }
+.wk { grid-auto-rows: 30px; font-size: 18px; }
+u { line-height: 28px; }
+.grid b { font-size: 25px; line-height: 30px; }
+.grid small { font-size: 12px; line-height: 14px; }
+footer { font-size: 15px; line-height: 21px; }
+</style>)css";
+    case 12: return LR"css(<style>
+main { grid-template: repeat(3, minmax(0, 1fr)) / repeat(4, 1fr); gap: 5px; }
+h2 { height: 19px; font-size: 14px; }
+s { font-size: 10px; }
+.grid { grid-auto-rows: 31px; gap: 0 1px; padding: 0 2px; }
+.wk { grid-auto-rows: 14px; font-size: 10px; }
+u { line-height: 14px; }
+.grid div { border-radius: 4px; }
+.grid b { font-size: 13px; line-height: 12px; }
+.grid small { font-size: 9px; line-height: 9px; }
+footer { display: none; }
+</style>)css";
+    default: return L"";
+    }
+}
+
 struct Note { int a, b; std::wstring name; };
 
-bool RenderHtml(const Calendar& cal, std::string& html, std::wstring& warning, std::wstring& err) {
+bool RenderHtml(const Calendar& cal, std::string& html, std::wstring& warning, std::wstring& err, const Watermark* wm, int monthsPerPage) {
+    if (monthsPerPage != 1 && monthsPerPage != 3 && monthsPerPage != 12) monthsPerPage = 6;
     std::vector<std::vector<std::wstring>> subs;
     double margin = 0;
     if (!SubLabels(cal.year, subs, margin, err)) return false;
@@ -346,10 +390,14 @@ bool RenderHtml(const Calendar& cal, std::string& html, std::wstring& warning, s
     const std::wstring roc = std::to_wstring(cal.year - 1911);
     std::wstring page = L"<!DOCTYPE html>\n<html lang=\"zh-Hant\"><head><meta charset=\"utf-8\"><title>" + roc + L" 年行事曆</title>\n";
     page += kStyle;
+    if (monthsPerPage != 6) {
+        const size_t head = page.find(L"</head>");
+        page.insert(head, LayoutStyle(monthsPerPage));
+    }
 
     size_t index = 0;   // 一年中的第幾天
     for (int m = 1; m <= 12; m++) {
-        if (m == 1 || m == 7) {
+        if ((m - 1) % monthsPerPage == 0) {
             page += L"<article><header><h1>中華民國" + roc + L"年（西元" + std::to_wstring(cal.year) + L"年）政府行政機關辦公日曆表</h1>"
                     L"<p><span class='k off'></span>週末<span class='k named'></span>節日／補假"
                     L"　全年上班 " + std::to_wstring(cal.work) + L" 天・放假 " + std::to_wstring(cal.off) + L" 天</p></header><main>";
@@ -389,7 +437,7 @@ bool RenderHtml(const Calendar& cal, std::string& html, std::wstring& warning, s
             page += L"</em> " + Esc(n.name) + L"</span>";
         }
         page += L"</footer></section>";
-        if (m == 6 || m == 12) page += L"</main></article>";
+        if (m % monthsPerPage == 0) page += L"</main></article>";
     }
     page += L"</body></html>\n";
 
@@ -400,6 +448,11 @@ bool RenderHtml(const Calendar& cal, std::string& html, std::wstring& warning, s
         crlf += c;
     }
     html = Utf8(crlf);
+#ifndef _M_CEE
+    if (wm) ApplyWatermark(html, *wm);
+#else
+    static_cast<void>(wm);   // 農曆檢查工具（C++/CLI）不需要底圖
+#endif
     return true;
 }
 
