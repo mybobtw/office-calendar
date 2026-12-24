@@ -5,6 +5,7 @@
 #include <objbase.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#include <algorithm>
 #include <vector>
 
 #pragma comment(lib, "windowscodecs.lib")
@@ -62,6 +63,49 @@ std::string Decode(const std::string& bytes, std::wstring& err) {
 }
 
 }  // namespace
+
+static HBITMAP Scale(const std::string& bytes, UINT maxW, UINT maxH) {
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IWICStream> stream;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    ComPtr<IWICFormatConverter> converter;
+    ComPtr<IWICBitmapScaler> scaler;
+    if (bytes.empty() || bytes.size() > kMaxImageBytes || !maxW || !maxH
+        || FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))
+        || FAILED(factory->CreateStream(&stream))
+        || FAILED(stream->InitializeFromMemory(reinterpret_cast<BYTE*>(const_cast<char*>(bytes.data())), static_cast<DWORD>(bytes.size())))
+        || FAILED(factory->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder))
+        || FAILED(decoder->GetFrame(0, &frame))) return nullptr;
+    UINT w = 0, h = 0;
+    if (FAILED(frame->GetSize(&w, &h)) || !w || !h || w > kMaxSide || h > kMaxSide || static_cast<unsigned long long>(w) * h > kMaxPixels) return nullptr;
+    const double ratio = (std::min)(static_cast<double>(maxW) / w, static_cast<double>(maxH) / h);
+    const UINT tw = (std::max)(1u, static_cast<UINT>(w * ratio)), th = (std::max)(1u, static_cast<UINT>(h * ratio));
+    if (FAILED(factory->CreateFormatConverter(&converter))
+        || FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))
+        || FAILED(factory->CreateBitmapScaler(&scaler))
+        || FAILED(scaler->Initialize(converter.Get(), tw, th, WICBitmapInterpolationModeFant))) return nullptr;
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+    bi.bmiHeader.biWidth = static_cast<LONG>(tw);
+    bi.bmiHeader.biHeight = -static_cast<LONG>(th);
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    void* bits = nullptr;
+    HBITMAP bm = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (bm && FAILED(scaler->CopyPixels(nullptr, tw * 4, tw * th * 4, static_cast<BYTE*>(bits)))) {
+        DeleteObject(bm);
+        return nullptr;
+    }
+    return bm;
+}
+
+HBITMAP__* MakeThumbnail(const std::string& bytes, unsigned maxW, unsigned maxH) {
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const HBITMAP bm = Scale(bytes, maxW, maxH);
+    if (SUCCEEDED(com)) CoUninitialize();
+    return bm;
+}
 
 bool LoadImageFile(const std::wstring& path, WmImage& out, std::wstring& err) {
     WIN32_FILE_ATTRIBUTE_DATA info;

@@ -3,6 +3,7 @@
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <objidl.h>
+#include <shlwapi.h>
 #include <algorithm>
 #include <string>
 using std::min;
@@ -17,8 +18,12 @@ using std::max;
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "msimg32.lib")
+#pragma comment(lib, "shlwapi.lib")
 
 namespace ui {
+
+extern const wchar_t* const kGridClass;
 
 namespace {
 
@@ -34,6 +39,20 @@ struct State {
     int down = -1;      // 頁籤：按住中的項目
 };
 
+// 縮圖格狀清單的狀態
+struct Grid {
+    std::vector<std::wstring> items;
+    std::vector<HBITMAP> images;
+    int sel = -1;
+    int top = 0;          // 最上方的列
+    UINT dropMessage = 0;
+};
+Grid* GridOf(HWND h) {
+    wchar_t name[64] = L"";
+    GetClassNameW(h, name, 64);
+    return wcscmp(name, kGridClass) ? nullptr : reinterpret_cast<Grid*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+}
+
 const UINT_PTR kSubId = 1, kListSubId = 2, kItemSubId = 3;
 
 HWND g_hotList = nullptr;   // 清單方塊中滑鼠所在的項目
@@ -46,6 +65,7 @@ struct Drag {
     int from = -1;
     int insert = -1;    // 插入在第 insert 項之前；-1 表示滑鼠在清單外
     int scroll = 0;     // 自動捲動方向
+    bool rowEnd = false;   // 格狀清單：插入點在某一列的最後
     POINT start = {}, at = {};
 };
 Drag g_drag;
@@ -293,6 +313,41 @@ void EndDrag() {
     InvalidateRect(h, nullptr, FALSE);
 }
 
+struct Cells { int cols, w, h, rows, visible; };   // visible 為完整可見的列數
+Cells Measure(HWND h) {
+    const Grid& grid = *GridOf(h);
+    RECT window, client;
+    GetWindowRect(h, &window);
+    GetClientRect(h, &client);
+    // 欄寬一律預留捲軸寬度，捲軸出現與否不改變欄數
+    const int width = static_cast<int>(window.right - window.left) - GetSystemMetricsForDpi(SM_CXVSCROLL, static_cast<UINT>(g_dpi));
+    Cells c;
+    c.cols = max(1, min(6, width / S(96)));
+    c.w = max(1, min(S(170), width / c.cols));
+    const int count = static_cast<int>(grid.items.size());
+    c.rows = (count + c.cols - 1) / c.cols;
+    c.h = c.rows * S(130) <= client.bottom ? S(130) : S(92);   // 放得下時用大縮圖
+    c.visible = max(1, static_cast<int>(client.bottom) / c.h);
+    return c;
+}
+
+RECT CellRect(HWND h, const Cells& c, int index) {
+    const int x = (index % c.cols) * c.w, y = (index / c.cols - GridOf(h)->top) * c.h;
+    return { x, y, x + c.w, y + c.h };
+}
+
+void GridScroll(HWND h, int top) {
+    Grid& grid = *GridOf(h);
+    const Cells c = Measure(h);
+    grid.top = max(0, min(top, c.rows - c.visible));
+    SCROLLINFO info = { sizeof info, SIF_RANGE | SIF_PAGE | SIF_POS };
+    info.nMax = max(0, c.rows - 1);
+    info.nPage = static_cast<UINT>(c.visible);
+    info.nPos = grid.top;
+    SetScrollInfo(h, SB_VERT, &info, TRUE);
+    InvalidateRect(h, nullptr, FALSE);
+}
+
 // 依滑鼠位置更新插入點與自動捲動
 void UpdateDrag() {
     const HWND h = g_drag.list;
@@ -306,6 +361,14 @@ void UpdateDrag() {
     const int height = static_cast<int>(SendMessageW(h, LB_GETITEMHEIGHT, 0, 0));
     const int first = static_cast<int>(SendMessageW(h, LB_GETTOPINDEX, 0, 0));
     g_drag.insert = inside && height > 0 ? min(count, first + (static_cast<int>(max(0L, at.y)) + height / 2) / height) : -1;
+    g_drag.rowEnd = false;
+    if (GridOf(h) && inside) {
+        const Cells c = Measure(h);
+        const int row = first / c.cols + static_cast<int>(max(0L, at.y)) / c.h;
+        const int col = min(c.cols, (static_cast<int>(max(0L, at.x)) + c.w / 2) / c.w);
+        g_drag.insert = min(count, row * c.cols + col);
+        g_drag.rowEnd = col == c.cols;
+    }
     // 靠近或超出上下緣時捲動
     int scroll = 0;
     if (at.x >= window.left && at.x < window.right) scroll = at.y < S(8) ? -1 : at.y >= client.bottom - S(8) ? 1 : 0;
@@ -314,7 +377,7 @@ void UpdateDrag() {
         if (scroll) SetTimer(h, kScrollTimer, 100, nullptr);
         else KillTimer(h, kScrollTimer);
     }
-    SetCursor(LoadCursorW(nullptr, inside ? IDC_SIZENS : IDC_NO));
+    SetCursor(LoadCursorW(nullptr, !inside ? IDC_NO : GridOf(h) ? IDC_SIZEALL : IDC_SIZENS));
     InvalidateRect(h, nullptr, FALSE);
 }
 
@@ -371,7 +434,8 @@ bool DragMessage(HWND h, UINT m, WPARAM w, LPARAM l, UINT dropMessage, LRESULT& 
         if (w != kScrollTimer) return false;
         if (g_drag.list == h) {
             const int first = static_cast<int>(SendMessageW(h, LB_GETTOPINDEX, 0, 0));
-            SendMessageW(h, LB_SETTOPINDEX, static_cast<WPARAM>(max(0, first + g_drag.scroll)), 0);
+            const int step = GridOf(h) ? Measure(h).cols : 1;
+            SendMessageW(h, LB_SETTOPINDEX, static_cast<WPARAM>(max(0, first + g_drag.scroll * step)), 0);
             UpdateDrag();
         }
         return true;
@@ -379,7 +443,7 @@ bool DragMessage(HWND h, UINT m, WPARAM w, LPARAM l, UINT dropMessage, LRESULT& 
         // 拖曳中的 Esc 留給清單，不當成對話框的取消
         const MSG* msg = reinterpret_cast<const MSG*>(l);
         if (g_drag.list != h || !msg || msg->message != WM_KEYDOWN || msg->wParam != VK_ESCAPE) return false;
-        result = DefSubclassProc(h, m, w, l) | DLGC_WANTMESSAGE;
+        result = (GridOf(h) ? static_cast<LRESULT>(DLGC_WANTARROWS) : DefSubclassProc(h, m, w, l)) | DLGC_WANTMESSAGE;
         return true;
     }
     case WM_KEYDOWN:
@@ -453,6 +517,209 @@ void DrawListItem(const DRAWITEMSTRUCT* d) {
     }
 }
 
+// 透明處以棋盤格呈現
+void Checker(HDC dc, const RECT& r) {
+    const int step = max(1, S(6));
+    for (int y = r.top, row = 0; y < r.bottom; y += step, row++)
+        for (int x = r.left, col = 0; x < r.right; x += step, col++) {
+            const int right = min(x + step, static_cast<int>(r.right)), bottom = min(y + step, static_cast<int>(r.bottom));
+            Fill(dc, { x, y, right, bottom }, ((row + col) % 2) ? RGB(226, 230, 234) : RGB(255, 255, 255));
+        }
+}
+
+void PaintCell(HWND h, HDC dc, const RECT& r, int index, bool enabled) {
+    const Grid& grid = *GridOf(h);
+    const bool selected = grid.sel == index;
+    RECT box = r;
+    InflateRect(&box, -S(2), -S(2));
+    COLORREF face = kCard, ink = enabled ? kText : kDisabledText;
+    if (selected) face = enabled ? Tint(kAccent, 85) : kDisabledFace;
+    else if (enabled && g_hotList == h && g_hotItem == index) face = Tint(kAccent, 93);
+    if (face != kCard) Panel(dc, box, S(6), face, selected && enabled ? kAccent : CLR_INVALID, S(1));
+    const int line = S(17);
+    RECT area = { box.left + S(3), box.top + S(3), box.right - S(3), box.bottom - 2 * line - S(1) };
+    const HBITMAP image = index < static_cast<int>(grid.images.size()) ? grid.images[static_cast<size_t>(index)] : nullptr;
+    BITMAP bm = {};
+    if (image && GetObjectW(image, sizeof bm, &bm)) {
+        const double ratio = min(1.0, min(static_cast<double>(area.right - area.left) / bm.bmWidth, static_cast<double>(area.bottom - area.top) / bm.bmHeight));
+        const int w = max(1, static_cast<int>(bm.bmWidth * ratio)), tall = max(1, static_cast<int>(bm.bmHeight * ratio));
+        const int x = (area.left + area.right - w) / 2, y = (area.top + area.bottom - tall) / 2;
+        const RECT shown = { x, y, x + w, y + tall };
+        Checker(dc, shown);
+        HDC source = CreateCompatibleDC(dc);
+        HGDIOBJ old = SelectObject(source, image);
+        const BLENDFUNCTION blend = { AC_SRC_OVER, 0, static_cast<BYTE>(enabled ? 255 : 110), AC_SRC_ALPHA };
+        AlphaBlend(dc, x, y, w, tall, source, 0, 0, bm.bmWidth, bm.bmHeight, blend);
+        SelectObject(source, old);
+        DeleteDC(source);
+    } else {
+        Text(dc, L"無法顯示", area, kDisabledText, DT_CENTER | DT_VCENTER | DT_SINGLELINE, BaseFont());
+    }
+    const std::wstring& text = grid.items[static_cast<size_t>(index)];
+    const size_t cut = text.find(L'\u3000');
+    RECT month = { box.left + S(3), area.bottom, box.right - S(3), area.bottom + line };
+    RECT name = { month.left, month.bottom, month.right, month.bottom + line };
+    const UINT format = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX;
+    Text(dc, text.substr(0, cut).c_str(), month, ink, format, BoldFont());
+    if (cut != std::wstring::npos) Text(dc, text.substr(cut + 1).c_str(), name, ink, format, BaseFont());
+    if (selected && GetFocus() == h && !(SendMessageW(h, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS)) {
+        RECT ring = box;
+        InflateRect(&ring, -S(2), -S(2));
+        SetTextColor(dc, RGB(0, 0, 0));
+        SetBkColor(dc, RGB(255, 255, 255));
+        DrawFocusRect(dc, &ring);
+    }
+}
+
+void PaintGrid(HWND h, HDC target) {
+    RECT client;
+    GetClientRect(h, &client);
+    if (client.right <= 0 || client.bottom <= 0) return;
+    Buffer buffer(target, 0, 0, client.right, client.bottom);
+    HDC dc = buffer.dc();
+    Fill(dc, client, kCard);
+    const Grid& grid = *GridOf(h);
+    const Cells c = Measure(h);
+    const int count = static_cast<int>(grid.items.size());
+    const bool enabled = IsWindowEnabled(h) != 0;
+    for (int i = grid.top * c.cols; i < count; i++) {
+        const RECT r = CellRect(h, c, i);
+        if (r.top >= client.bottom) break;
+        PaintCell(h, dc, r, i, enabled);
+    }
+    // 拖曳的插入位置：兩個縮圖之間的強調色直線
+    if (g_drag.active && g_drag.list == h && g_drag.insert >= 0 && count) {
+        const bool after = g_drag.rowEnd || g_drag.insert >= count;
+        const RECT r = CellRect(h, c, after ? g_drag.insert - 1 : g_drag.insert);
+        const int x = after ? r.right - S(3) : r.left;
+        Fill(dc, { x, r.top + S(4), x + S(3), r.bottom - S(4) }, kAccent);
+    }
+}
+
+void GridSelect(HWND h, int index) {
+    Grid& grid = *GridOf(h);
+    const Cells c = Measure(h);
+    grid.sel = index >= 0 && index < static_cast<int>(grid.items.size()) ? index : -1;
+    int top = grid.top;
+    if (grid.sel >= 0) {
+        const int row = grid.sel / c.cols;
+        if (row < top) top = row;
+        else if (row >= top + c.visible) top = row - c.visible + 1;
+    }
+    GridScroll(h, top);
+}
+
+LRESULT CALLBACK GridProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_NCCREATE) SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(new Grid));
+    Grid* grid = reinterpret_cast<Grid*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    if (!grid) return DefWindowProcW(h, m, w, l);
+    LRESULT handled = 0;
+    if (DragMessage(h, m, w, l, grid->dropMessage, handled)) return handled;
+    const int count = static_cast<int>(grid->items.size());
+    const int index = static_cast<int>(w);
+    switch (m) {
+    case WM_NCDESTROY:
+        SetWindowLongPtrW(h, GWLP_USERDATA, 0);
+        delete grid;
+        break;
+    case LB_ADDSTRING:
+        grid->items.push_back(reinterpret_cast<const wchar_t*>(l));
+        GridScroll(h, grid->top);
+        return count;
+    case LB_RESETCONTENT:
+        grid->items.clear();
+        grid->images.clear();
+        grid->sel = -1;
+        if (g_hotList == h) g_hotList = nullptr;
+        GridScroll(h, 0);
+        return 0;
+    case LB_GETCOUNT: return count;
+    case LB_GETCURSEL: return grid->sel;
+    case LB_SETCURSEL: GridSelect(h, index); return 0;
+    case LB_GETTEXTLEN: return index >= 0 && index < count ? static_cast<LRESULT>(grid->items[static_cast<size_t>(index)].size()) : LB_ERR;
+    case LB_GETTEXT:
+        if (index < 0 || index >= count) return LB_ERR;
+        wcscpy_s(reinterpret_cast<wchar_t*>(l), grid->items[static_cast<size_t>(index)].size() + 1, grid->items[static_cast<size_t>(index)].c_str());
+        return static_cast<LRESULT>(grid->items[static_cast<size_t>(index)].size());
+    case LB_GETITEMHEIGHT: return Measure(h).h;
+    case LB_GETITEMRECT:
+        if (index < 0 || index >= count) return LB_ERR;
+        *reinterpret_cast<RECT*>(l) = CellRect(h, Measure(h), index);
+        return 0;
+    case LB_GETTOPINDEX: return static_cast<LRESULT>(grid->top) * Measure(h).cols;
+    case LB_SETTOPINDEX: GridScroll(h, index / Measure(h).cols); return 0;
+    case LB_ITEMFROMPOINT: {
+        const Cells c = Measure(h);
+        const int x = static_cast<short>(LOWORD(l)), y = static_cast<short>(HIWORD(l));
+        const int at = x >= 0 && y >= 0 && x / c.w < c.cols ? (grid->top + y / c.h) * c.cols + x / c.w : -1;
+        return at >= 0 && at < count ? MAKELRESULT(at, 0) : MAKELRESULT(0, 1);
+    }
+    case WM_GETDLGCODE: return DLGC_WANTARROWS;
+    case WM_KEYDOWN: {
+        const Cells c = Measure(h);
+        int to = grid->sel;
+        if (w == VK_LEFT) to--;
+        else if (w == VK_RIGHT) to++;
+        else if (w == VK_UP) to -= c.cols;
+        else if (w == VK_DOWN) to += c.cols;
+        else if (w == VK_PRIOR) to -= c.cols * c.visible;
+        else if (w == VK_NEXT) to += c.cols * c.visible;
+        else if (w == VK_HOME) to = 0;
+        else if (w == VK_END) to = count - 1;
+        else break;
+        if (!count) return 0;
+        to = grid->sel < 0 ? 0 : max(0, min(to, count - 1));
+        if (to != grid->sel) {
+            GridSelect(h, to);
+            SendMessageW(GetParent(h), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(h), LBN_SELCHANGE), reinterpret_cast<LPARAM>(h));
+        }
+        return 0;
+    }
+    case WM_VSCROLL: {
+        const Cells c = Measure(h);
+        int top = grid->top;
+        switch (LOWORD(w)) {
+        case SB_LINEUP: top--; break;
+        case SB_LINEDOWN: top++; break;
+        case SB_PAGEUP: top -= c.visible; break;
+        case SB_PAGEDOWN: top += c.visible; break;
+        case SB_THUMBTRACK: case SB_THUMBPOSITION: top = HIWORD(w); break;
+        default: break;
+        }
+        GridScroll(h, top);
+        return 0;
+    }
+    case WM_MOUSEWHEEL:
+        g_hotItem = -1;
+        GridScroll(h, grid->top + (GET_WHEEL_DELTA_WPARAM(w) > 0 ? -1 : 1));
+        if (g_drag.list == h && g_drag.active) UpdateDrag();
+        return 0;
+    case WM_MOUSEMOVE: {
+        const LRESULT at = SendMessageW(h, LB_ITEMFROMPOINT, 0, l);
+        SetHot(h, HIWORD(at) ? -1 : static_cast<int>(LOWORD(at)));
+        TRACKMOUSEEVENT t = { sizeof t, TME_LEAVE, h, 0 };
+        TrackMouseEvent(&t);
+        return 0;
+    }
+    case WM_MOUSELEAVE: SetHot(h, -1); return 0;
+    case WM_SIZE: GridScroll(h, grid->top); return 0;
+    case WM_SETFOCUS: case WM_KILLFOCUS: case WM_ENABLE: case WM_UPDATEUISTATE:
+        InvalidateRect(h, nullptr, FALSE);
+        break;
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        PaintGrid(h, dc);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    case WM_PRINTCLIENT: PaintGrid(h, reinterpret_cast<HDC>(w)); return 0;
+    default: break;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
 State* StateOf(HWND h) {
     DWORD_PTR data = 0;
     return GetWindowSubclass(h, ControlProc, kSubId, &data) ? reinterpret_cast<State*>(data) : nullptr;
@@ -507,6 +774,21 @@ Buffer::~Buffer() {
     SelectObject(dc_, old_);
     DeleteObject(bm_);
     DeleteDC(dc_);
+}
+
+void DrawPng(HDC dc, HINSTANCE inst, int id, const RECT& r) {
+    const HRSRC found = FindResourceW(inst, MAKEINTRESOURCEW(id), RT_RCDATA);
+    const HGLOBAL loaded = found ? LoadResource(inst, found) : nullptr;
+    if (!loaded) return;
+    IStream* stream = SHCreateMemStream(static_cast<const BYTE*>(LockResource(loaded)), SizeofResource(inst, found));
+    if (!stream) return;
+    {
+        Gdiplus::Bitmap image(stream);
+        Gdiplus::Graphics g(dc);
+        g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+        g.DrawImage(&image, static_cast<INT>(r.left), static_cast<INT>(r.top), static_cast<INT>(r.right - r.left), static_cast<INT>(r.bottom - r.top));
+    }
+    stream->Release();
 }
 
 void Panel(HDC dc, const RECT& r, int radius, COLORREF fill, COLORREF line, int width) {
@@ -589,7 +871,27 @@ void SizeCombo(HWND combo, int height) {
     SendMessageW(combo, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), field);
 }
 
-void TrackList(HWND list, UINT dropMessage) { SetWindowSubclass(list, ItemProc, kItemSubId, dropMessage); }
+void TrackList(HWND list, UINT dropMessage) {
+    if (Grid* grid = GridOf(list)) grid->dropMessage = dropMessage;
+    else SetWindowSubclass(list, ItemProc, kItemSubId, dropMessage);
+}
+
+const wchar_t* const kGridClass = L"OfficeCalendar_Grid";
+
+void RegisterGrid(HINSTANCE inst) {
+    WNDCLASSEXW wc = { sizeof wc };
+    wc.lpfnWndProc = GridProc;
+    wc.hInstance = inst;
+    wc.lpszClassName = kGridClass;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.style = CS_HREDRAW | CS_VREDRAW;
+    RegisterClassExW(&wc);
+}
+
+void SetThumbnails(HWND h, const std::vector<HBITMAP>& images) {
+    if (Grid* grid = GridOf(h)) grid->images = images;
+    InvalidateRect(h, nullptr, FALSE);
+}
 
 void LockDrag(bool locked) {
     g_dragLocked = locked;

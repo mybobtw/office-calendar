@@ -3,6 +3,8 @@
 #include <string>
 #include <vector>
 
+struct HBITMAP__;
+
 namespace oc {
 
 const size_t kMaxImageBytes = 20 * 1024 * 1024;        // 單張上限
@@ -28,6 +30,8 @@ bool LoadImageFile(const std::wstring& path, WmImage& out, std::wstring& err);
 bool CheckImage(WmImage& image, std::wstring& err);
 // 讀取圖檔並加到清單末端，檢查張數與合計大小；失敗時清單不變
 bool AddImage(std::vector<WmImage>& images, const std::wstring& path, std::wstring& err);
+// 解碼並等比例縮放到 maxW×maxH 內，回傳預乘 alpha 的 32 位元 DIB（呼叫端刪除）；失敗回傳空指標
+HBITMAP__* MakeThumbnail(const std::string& bytes, unsigned maxW, unsigned maxH);
 std::string Base64(const std::string& data);
 // 在 </head> 前插入底圖樣式（資料內嵌於檔案）；monthsPerPage 須與版面一致
 void ApplyWatermark(std::string& html, const Watermark& wm, int monthsPerPage = 6);

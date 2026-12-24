@@ -13,6 +13,7 @@ struct Settings {
     int year = 0;
     int wmOpacity = kOpacityDefault;
     bool wmStretch = false;
+    bool wmList = false;          // 底圖以清單顯示；預設為縮圖
     int previewMonths = 6;        // 預覽一頁的月數：1、3、6、12
 };
 

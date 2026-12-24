@@ -222,32 +222,63 @@ static std::wstring TempFile(const wchar_t* suffix) {
 }
 
 // 由 PDF 兩頁轉出 <stem>_1.png、<stem>_2.png（A4 橫向 200 dpi）；兩頁都轉成功才寫檔
-static bool WritePngs(const std::wstring& pdfPath, const std::wstring& stem, std::wstring& err) {
+static bool WritePngs(const std::wstring& pdfPath, const std::wstring& stem, std::vector<std::wstring>& written, std::wstring& err) {
     std::string pdf;
     std::vector<std::string> pages;
     if (!ReadFileAll(pdfPath, pdf, err, 256 * 1024 * 1024) || !RenderPdfPages(pdf, 2339, 2, pages, err, true)) return false;
-    for (size_t i = 0; i < pages.size(); i++)
-        if (!AtomicWrite(stem + L"_" + std::to_wstring(i + 1) + L".png", pages[i], err)) return false;
+    for (size_t i = 0; i < pages.size(); i++) {
+        const std::wstring path = stem + L"_" + std::to_wstring(i + 1) + L".png";
+        if (!AtomicWrite(path, pages[i], err)) return false;
+        written.push_back(path);
+    }
     return true;
 }
 
+// 匯出資料夾的完整路徑（結尾不含反斜線）與檔名主體
+static bool ExportStem(int year, const std::wstring& outDir, std::wstring& dir, std::wstring& stem) {
+    dir.assign(32768, L'\0');
+    DWORD n = GetFullPathNameW(outDir.c_str(), static_cast<DWORD>(dir.size()), &dir[0], nullptr);
+    if (!n || n >= dir.size()) return false;
+    dir.resize(n);
+    while (!dir.empty() && dir.back() == L'\\') dir.pop_back();
+    stem = dir + L"\\" + std::to_wstring(year - 1911) + L"年行事曆";
+    return true;
+}
+
+std::vector<std::wstring> ExportTargets(int year, const std::wstring& outDir, bool html, bool pdf, bool png) {
+    std::vector<std::wstring> paths;
+    std::wstring dir, stem;
+    if (!ExportStem(year, outDir, dir, stem)) return paths;
+    if (html) paths.push_back(stem + L".html");
+    if (pdf) paths.push_back(stem + L".pdf");
+    if (png) {
+        paths.push_back(stem + L"_1.png");
+        paths.push_back(stem + L"_2.png");
+    }
+    return paths;
+}
+
 int ExportAll(const Calendar& cal, const std::wstring& outDir, bool html, bool pdf, bool png,
-              const std::wstring& edgeOverride, std::wstring& message, const Watermark* wm) {
+              const std::wstring& edgeOverride, std::wstring& message, const Watermark* wm, ExportReport* report) {
+    ExportReport local;
+    ExportReport& out = report ? *report : local;
     std::string page;
     std::wstring warning, err;
     if (!RenderHtml(cal, page, warning, err, wm)) { message = err; return kExportHtmlFail; }
 
-    std::wstring dir(32768, L'\0');
-    DWORD n = GetFullPathNameW(outDir.c_str(), static_cast<DWORD>(dir.size()), &dir[0], nullptr);
-    if (!n || n >= dir.size()) { message = L"匯出資料夾路徑無效"; return kExportHtmlFail; }
-    dir.resize(n);
-    while (!dir.empty() && dir.back() == L'\\') dir.pop_back();
+    std::wstring dir, stem;
+    if (!ExportStem(cal.year, outDir, dir, stem)) { message = L"匯出資料夾路徑無效"; return kExportHtmlFail; }
     SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
-    std::wstring stem = dir + L"\\" + std::to_wstring(cal.year - 1911) + L"年行事曆";
+    out.warning = warning;
 
     message.clear();
     if (html) {
-        if (!AtomicWrite(stem + L".html", page, err)) { message = L"HTML 匯出失敗：" + err; return kExportHtmlFail; }
+        if (!AtomicWrite(stem + L".html", page, err)) {
+            message = L"HTML 匯出失敗：" + err;
+            out.failed.push_back(message);
+            return kExportHtmlFail;
+        }
+        out.written.push_back(stem + L".html");
         message = L"已匯出 " + stem + L".html";
     }
     int code = kExportOk;
@@ -259,22 +290,26 @@ int ExportAll(const Calendar& cal, const std::wstring& outDir, bool html, bool p
         const std::wstring edge = FindEdge(edgeOverride);
         if (edge.empty()) {
             const wchar_t* formats = pdf && png ? L"PDF、PNG" : pdf ? L"PDF" : L"PNG";
-            append(std::wstring(formats) + L" 匯出失敗：找不到 Microsoft Edge，請執行 winget install Microsoft.Edge");
+            out.failed.push_back(std::wstring(formats) + L" 匯出失敗：找不到 Microsoft Edge，請執行 winget install Microsoft.Edge");
+            append(out.failed.back());
             code = kExportPdfFail;
         } else {
             bool havePdf = false;
             if (pdf) {
                 havePdf = ExportPdf(edge, page, stem + L".pdf", err);
                 if (!havePdf) code = kExportPdfFail;
-                append(havePdf ? L"已匯出 " + stem + L".pdf" : L"PDF 匯出失敗：" + err);
+                if (havePdf) out.written.push_back(stem + L".pdf");
+                else out.failed.push_back(L"PDF 匯出失敗：" + err);
+                append(havePdf ? L"已匯出 " + stem + L".pdf" : out.failed.back());
             }
             if (png) {
                 // 有剛匯出的 PDF 就直接轉換，否則先產生暫存 PDF
                 const std::wstring temp = havePdf ? std::wstring() : TempFile(L".pdf");
                 const std::wstring source = havePdf ? stem + L".pdf" : temp;
-                const bool ok = (havePdf || ExportPdf(edge, page, temp, err)) && WritePngs(source, stem, err);
+                const bool ok = (havePdf || ExportPdf(edge, page, temp, err)) && WritePngs(source, stem, out.written, err);
                 if (!temp.empty()) DeleteFileW(temp.c_str());
-                append(ok ? L"已匯出 " + stem + L"_1.png、_2.png" : L"PNG 匯出失敗：" + err);
+                if (!ok) out.failed.push_back(L"PNG 匯出失敗：" + err);
+                append(ok ? L"已匯出 " + stem + L"_1.png、_2.png" : out.failed.back());
                 if (!ok && code == kExportOk) code = kExportPngFail;
             }
         }

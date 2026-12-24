@@ -37,7 +37,8 @@ winget install Microsoft.VisualStudio.2022.BuildTools --override "--add Microsof
 | `src\watermark.*` | 底圖驗證（WIC）與嵌入 |
 | `src\store.*` | XML 資料檔（XmlLite） |
 | `src\main.cpp` | 介面版面、命令列 |
-| `src\ui.*` | DPI 縮放、字型、色彩、雙緩衝、圓角面板與自繪控制項（GDI+） |
+| `src\ui.*` | DPI 縮放、字型、色彩、雙緩衝、圓角面板與自繪控制項（GDI+），含底圖縮圖格狀清單 |
+| `src\bobtw-logo.png` | 版權頁標誌（併入執行檔資源） |
 | `src\app.manifest` | 宣告 Per-Monitor V2 DPI 感知（建置時併入執行檔資訊清單） |
 | `src\tools\` | 建置工具（圖示、農曆資料表） |
 | `src\tests\` | 測試與測試資料 |
@@ -63,7 +64,7 @@ build.bat
 
 - 程式沒有任何網路程式碼；`build.bat audit` 確認未匯入網路、程式注入、鍵盤攔截相關函式
 - 寫入範圍僅限：執行檔資料夾中的 XML 資料檔、`%APPDATA%\office-calendar\`、使用者指定的匯出資料夾、系統暫存資料夾；不寫入登錄機碼，不常駐背景
-- 唯一啟動的外部程式是 Microsoft Edge（無介面模式匯出 PDF，停用擴充功能與背景連線，隨工作物件一併結束），以及使用者按下按鈕時由系統開啟預覽檔或資料夾
+- 唯一啟動的外部程式是 Microsoft Edge（無介面模式匯出 PDF，停用擴充功能與背景連線，隨工作物件一併結束），以及使用者按下按鈕或連結時由系統開啟預覽檔、資料夾，或版權頁的兩個固定網址 `https://web.ija.one`、`https://github.com/mybobtw`（由預設瀏覽器連線，程式本身不連網）
 - 可用 Defender 掃描：
 
 ```
@@ -77,6 +78,13 @@ build.bat
 3. 建立 GitHub Release，附上 `build\office-calendar_x64.exe` 與 `.sha256`（不得附上 `build\` 中的 XML，內含使用者資料），標籤使用檔案版本號。
 
 ## 更新紀錄
+
+### 第五版（`20261224_114007`）
+
+- 按「匯出 PNG／HTML／PDF」後先選擇匯出位置；同名檔案先詢問是否覆寫
+- 匯出完成顯示寫出的檔案並可開啟資料夾；失敗顯示原因與已寫出的部分
+- 「版權」頁加入作者、授權說明、專案網址（可點按）與 bob.tw 標誌；移除「版權所有」字樣
+- 底圖清單新增縮圖檢視（預設），可切換回清單；XML `settings` 增加 `wmView`
 
 ### 第四版（`20261224_110033`）
 

@@ -82,6 +82,7 @@ bool ToXml(const AppData& data, std::string& out, wstring& err) {
     x.Attr(L"outDir", s.outDir);
     x.Attr(L"year", Num(s.year));
     x.Attr(L"previewMonths", Num(s.previewMonths));
+    x.Attr(L"wmView", s.wmList ? L"list" : L"grid");
     x.End();
 
     x.Start(L"watermark");
@@ -181,6 +182,7 @@ bool FromXml(const std::string& xml, AppData& data, wstring& err) {
                 s.year = number(L"year", 0, 1912, 2100);
                 const int months = number(L"previewMonths", 6, 1, 12);
                 s.previewMonths = ValidPreviewMonths(months) ? months : 6;
+                s.wmList = attr(L"wmView") == L"list";   // 沒有此屬性時為縮圖
             } else if (element == L"watermark") {
                 legacyName = attr(L"name");
                 result.settings.wmOpacity = number(L"opacity", kOpacityDefault, kOpacityMin, kOpacityMax);

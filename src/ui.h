@@ -1,6 +1,7 @@
 // 介面外觀：DPI 縮放、字型、色彩、雙緩衝、圓角面板與自繪控制項
 #pragma once
 #include <windows.h>
+#include <vector>
 
 namespace ui {
 
@@ -41,6 +42,9 @@ private:
 // 反鋸齒圓角面板；radius 與 width 為實際像素，line 為 CLR_INVALID 時不畫框線
 void Panel(HDC dc, const RECT& r, int radius, COLORREF fill, COLORREF line = CLR_INVALID, int width = 1);
 
+// 將 PNG 資源（RCDATA）以高品質縮放畫到 r
+void DrawPng(HDC dc, HINSTANCE inst, int id, const RECT& r);
+
 enum class Kind { Text, Button, Combo, Tab };
 // 接手控制項的繪製；color 為按鈕底色
 void Subclass(HWND h, Kind kind, COLORREF color = 0);
@@ -52,6 +56,12 @@ void SizeCombo(HWND combo, int height);
 // 自繪清單方塊：追蹤滑鼠所在項目、按下與放開時重畫，並可用滑鼠拖曳項目排序。
 // 放開時若順序有變，傳送 dropMessage（wParam 原索引、lParam 新索引）給上層視窗，清單內容由上層更新。
 void TrackList(HWND list, UINT dropMessage);
+// 縮圖格狀清單：支援與清單方塊相同的 LB_ 訊息與 LBN_SELCHANGE，拖曳排序同 TrackList。
+// 項目文字為「月份　檔名」。視窗類別需先以 RegisterGrid 註冊。
+extern const wchar_t* const kGridClass;
+void RegisterGrid(HINSTANCE inst);
+// 設定各項目的縮圖（預乘 alpha 的 32 位元 DIB，由呼叫端擁有）；須在加入項目之後呼叫
+void SetThumbnails(HWND grid, const std::vector<HBITMAP>& images);
 // 鎖定時不可拖曳，進行中的拖曳取消
 void LockDrag(bool locked);
 

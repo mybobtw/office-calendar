@@ -221,6 +221,7 @@ static void TestStore(const oc::Calendar& cal, const std::wstring& dataDir) {
     a.settings.wmOpacity = 25;
     a.settings.wmStretch = true;
     a.settings.previewMonths = 12;
+        a.settings.wmList = true;
     a.wmImages = { { L"底圖.png", std::string("\x00\x01\xFF\xFE測試", 10), "" }, { L"二 & <2>.jpg", "second", "" }, { L"1.gif", "third", "" } };
     a.calendars[2027] = cal;
     a.calendars[2027].days[1].name = L"多行\n\"引號\",<&>";
@@ -228,7 +229,7 @@ static void TestStore(const oc::Calendar& cal, const std::wstring& dataDir) {
     CHECK(oc::SaveData(xml, a, err), "save xml");
     CHECK(oc::LoadData(xml, b, message) == oc::LoadState::Loaded && message.empty(), "load xml");
     CHECK(b.settings.outDir == a.settings.outDir && b.settings.year == 2027
-          && b.settings.wmOpacity == 25 && b.settings.wmStretch && b.settings.previewMonths == 12, "settings round-trip");
+          && b.settings.wmOpacity == 25 && b.settings.wmStretch && b.settings.previewMonths == 12 && b.settings.wmList, "settings round-trip");
     bool same = b.wmImages.size() == a.wmImages.size();
     for (size_t i = 0; same && i < a.wmImages.size(); i++) same = b.wmImages[i].name == a.wmImages[i].name && b.wmImages[i].bytes == a.wmImages[i].bytes;
     CHECK(same, "watermark images round-trip in order");

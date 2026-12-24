@@ -8,6 +8,7 @@
 #include <shobjidl.h>
 #include <process.h>
 #include <algorithm>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -47,8 +48,13 @@ enum {
     ID_WM_IMPORT = 170, ID_WM_REMOVE, ID_WM_NAME, ID_WM_OPACITY, ID_WM_FIT, ID_DATAPATH,
     ID_WM_LIST, ID_WM_UP, ID_WM_DOWN, ID_WM_CLEAR,
     ID_NOTE_LINE = 180,   // 注意事項、版權各卡片的內文依序編號
-    ID_ABOUT_LOGO = 200, ID_ABOUT_NAME, ID_ABOUT_VERSION, ID_ABOUT_COPY
+    ID_ABOUT_LOGO = 200, ID_ABOUT_NAME, ID_ABOUT_VERSION, ID_ABOUT_COPY,
+    ID_AUTHOR = 210, ID_LINK_SITE, ID_LICENSE, ID_LINK_PROJECT,
+    ID_WM_VIEW, ID_WM_OTHER   // ID_WM_OTHER：目前未顯示的那個底圖清單
 };
+const int kResBobLogo = 2;   // app.rc 的 bobtw-logo.png
+const wchar_t* const kSiteUrl = L"https://web.ija.one";
+const wchar_t* const kProjectUrl = L"https://github.com/mybobtw";
 
 const COLORREF kBlue = ui::kAccent, kGreen = RGB(16, 137, 62), kOrange = RGB(202, 80, 16),
                kPurple = RGB(136, 23, 152), kTeal = RGB(0, 130, 153), kGray = RGB(96, 96, 96);
@@ -68,11 +74,10 @@ const NoteCard kNoteCards[] = {
         L"• 圖案置中、顏色不宜太深（節日的紅色格會蓋住底圖）" } },
     { kPageNotes, 416, 80, L"顯示方式",
       { L"• 「置中」維持比例，「拉伸填滿」會變形；兩者都不裁切", nullptr, nullptr } },
-    { kPageAbout, 248, 128, L"聲明",
-      { L"版權所有",
-        L"僅使用 Windows 內建元件，未使用第三方函式庫",
-        L"外部相依：Microsoft Edge（Microsoft Edge 為 Microsoft 的商標）" } },
-    { kPageAbout, 388, 128, L"資料說明",
+    { kPageAbout, 234, 90, L"聲明",
+      { L"僅使用 Windows 內建元件，未使用第三方函式庫",
+        L"外部相依：Microsoft Edge（Microsoft Edge 為 Microsoft 的商標）", nullptr } },
+    { kPageAbout, 330, 114, L"資料說明",
       { L"假日資料來源：政府資料開放平臺（https://data.gov.tw/）",
         L"請自行下載 CSV 後匯入；本程式不會連網下載",
         L"農曆與節氣由程式計算，正式使用前請與官方公告核對" } },
@@ -93,7 +98,8 @@ struct Preview {
 };
 struct JobResult {
     int code = 0;
-    wstring message;
+    wstring message, outDir;
+    oc::ExportReport report;
 };
 
 HINSTANCE g_inst;
@@ -103,6 +109,7 @@ oc::Settings& g_set = g_data.settings;
 wstring g_dataDir, g_dataPath, g_exePath, g_edgeOverride, g_notice;
 bool g_fallback = false, g_readOnly = false;
 bool g_exiting = false, g_busy = false;
+bool g_asking = false;                   // 匯出前的對話框開啟中
 HANDLE g_mutex = nullptr;                // 單一執行個體
 HANDLE g_worker = nullptr;
 std::mutex g_resMx;
@@ -243,12 +250,28 @@ void ShowMain() {
 }
 
 // ================= 檔案對話框 =================
-bool PickFolder(wstring& out) {
+// start 不存在時往上找到存在的資料夾作為起點
+bool PickFolder(wstring& out, const wchar_t* title = nullptr, wstring start = wstring()) {
     IFileOpenDialog* d = nullptr;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) return false;
     DWORD o = 0;
     d->GetOptions(&o);
     d->SetOptions(o | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+    if (title) d->SetTitle(title);
+    while (!start.empty()) {
+        const DWORD a = GetFileAttributesW(start.c_str());
+        if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) break;
+        const size_t cut = start.find_last_of(L'\\');
+        start.resize(cut == wstring::npos ? 0 : cut);
+    }
+    if (!start.empty()) {
+        if (start.back() == L':') start += L'\\';
+        IShellItem* folder = nullptr;
+        if (SUCCEEDED(SHCreateItemFromParsingName(start.c_str(), nullptr, IID_PPV_ARGS(&folder)))) {
+            d->SetFolder(folder);
+            folder->Release();
+        }
+    }
     bool ok = false;
     if (SUCCEEDED(d->Show(g_wnd))) {
         IShellItem* it = nullptr;
@@ -316,6 +339,35 @@ bool LoadStoredWm(oc::Watermark& stored, const oc::Watermark*& wm, wstring& err)
     return true;
 }
 
+HWND g_wmRows, g_wmGrid;                              // 底圖的清單與縮圖兩種檢視；顯示中者的 ID 為 ID_WM_LIST
+std::map<std::pair<size_t, size_t>, HBITMAP> g_thumbs;   // 以內容大小與雜湊為鍵，調整順序不重新解碼
+
+void FreeThumbnails() {
+    for (const auto& item : g_thumbs) if (item.second) DeleteObject(item.second);
+    g_thumbs.clear();
+}
+
+// 依清單順序取得縮圖；已移除圖片的快取一併釋放
+std::vector<HBITMAP> Thumbnails() {
+    std::map<std::pair<size_t, size_t>, HBITMAP> keep;
+    std::vector<HBITMAP> out;
+    for (const oc::WmImage& image : g_data.wmImages) {
+        const std::pair<size_t, size_t> key(image.bytes.size(), std::hash<std::string>()(image.bytes));
+        auto found = keep.find(key);
+        if (found == keep.end()) {
+            const auto old = g_thumbs.find(key);
+            HBITMAP bm = nullptr;
+            if (old != g_thumbs.end()) { bm = old->second; g_thumbs.erase(old); }
+            else bm = oc::MakeThumbnail(image.bytes, static_cast<unsigned>(ui::S(150)), static_cast<unsigned>(ui::S(88)));
+            found = keep.emplace(key, bm).first;
+        }
+        out.push_back(found->second);
+    }
+    FreeThumbnails();
+    g_thumbs.swap(keep);
+    return out;
+}
+
 int WmSel() { return static_cast<int>(SendMessageW(H(ID_WM_LIST), LB_GETCURSEL, 0, 0)); }
 
 void UpdateWmButtons() {
@@ -330,16 +382,35 @@ void UpdateWmButtons() {
 
 void RefreshWm(int sel = -1) {
     const size_t count = g_data.wmImages.size();
-    const HWND list = H(ID_WM_LIST);
-    SendMessageW(list, LB_RESETCONTENT, 0, 0);
-    for (size_t i = 0; i < count; i++) {
-        const wstring row = (count == 1 ? wstring(L"全部月份") : std::to_wstring(i + 1) + L" 月") + L"　" + g_data.wmImages[i].name;
-        SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(row.c_str()));
+    for (const HWND each : { g_wmRows, g_wmGrid }) {
+        SendMessageW(each, LB_RESETCONTENT, 0, 0);
+        for (size_t i = 0; i < count; i++) {
+            const wstring row = (count == 1 ? wstring(L"全部月份") : std::to_wstring(i + 1) + L" 月") + L"　" + g_data.wmImages[i].name;
+            SendMessageW(each, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(row.c_str()));
+        }
     }
+    ui::SetThumbnails(g_wmGrid, Thumbnails());
+    const HWND list = H(ID_WM_LIST);
     if (sel >= 0 && count) SendMessageW(list, LB_SETCURSEL, (std::min)(static_cast<size_t>(sel), count - 1), 0);
     SetTxt(ID_WM_NAME, !count ? wstring(L"未設定底圖")
                               : count == 1 ? wstring(L"1 張，套用全部月份")
                                            : std::to_wstring(count) + L" 張，依序套用 1–" + std::to_wstring(count) + L" 月");
+    UpdateWmButtons();
+}
+
+// 依設定顯示清單或縮圖；選取的項目帶到新的檢視
+void ApplyWmView() {
+    const HWND show = g_set.wmList ? g_wmRows : g_wmGrid, hide = g_set.wmList ? g_wmGrid : g_wmRows;
+    const int sel = static_cast<int>(SendMessageW(hide, LB_GETCURSEL, 0, 0));
+    ui::LockDrag(g_busy);   // 取消進行中的拖曳
+    SetWindowLongPtrW(hide, GWLP_ID, ID_WM_OTHER);
+    SetWindowLongPtrW(show, GWLP_ID, ID_WM_LIST);
+    for (Ctl& c : g_ctl)
+        if (c.hwnd == show || c.hwnd == hide) c.page = c.hwnd == show ? kPageImport : -2;   // -2：任何頁都不顯示
+    ShowWindow(hide, SW_HIDE);
+    ShowWindow(show, g_page == kPageImport ? SW_SHOW : SW_HIDE);
+    if (sel >= 0) SendMessageW(show, LB_SETCURSEL, static_cast<WPARAM>(sel), 0);
+    SendMessageW(hide, LB_SETCURSEL, static_cast<WPARAM>(-1), 0);
     UpdateWmButtons();
 }
 
@@ -437,7 +508,8 @@ unsigned __stdcall Worker(void* p) {
     const oc::Watermark* wm = nullptr;
     if (!job->hasCalendar) { r.code = oc::kExportBadCsv; r.message = L"尚未匯入 CSV"; }
     else if (!LoadStoredWm(job->wm, wm, err)) { r.code = oc::kExportBadCsv; r.message = err; }
-    else r.code = oc::ExportAll(job->calendar, job->outDir, job->html, job->pdf, job->png, job->edge, r.message, wm);
+    else r.code = oc::ExportAll(job->calendar, job->outDir, job->html, job->pdf, job->png, job->edge, r.message, wm, &r.report);
+    r.outDir = job->outDir;
     { std::lock_guard<std::mutex> lock(g_resMx); g_result = r; }
     PostMessageW(g_wnd, WM_APP_DONE, 0, 0);
     return 0;
@@ -449,21 +521,53 @@ void SetBusy(bool busy) {
     for (int id : { ID_IMPORT, ID_EXP_PNG, ID_EXP_HTML, ID_EXP_PDF, ID_PREVIEW, ID_WM_IMPORT }) EnableWindow(H(id), !busy);
 }
 
-void StartExport(bool html, bool pdf, bool png) {
-    if (g_busy) return;
-    g_set.outDir = Txt(ID_OUTDIR);
+// 只開啟資料夾，避免欄位內容被當成程式執行
+void OpenFolder(const wstring& d) {
+    const DWORD a = GetFileAttributesW(d.c_str());
+    if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) ShellExecuteW(g_wnd, L"explore", d.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    else Status(L"資料夾尚不存在");
+}
+
+// 選擇匯出位置，有同名檔案時詢問是否覆寫；回傳 false 表示不匯出
+bool AskExportTarget(Job& job) {
+    wstring dir;
+    if (!PickFolder(dir, L"選擇匯出位置", Txt(ID_OUTDIR)) || g_exiting) return false;
+    g_set.outDir = dir;
+    SetTxt(ID_OUTDIR, dir);
     SaveSettings();
-    std::unique_ptr<Job> job(new Job);
+    job.outDir = dir;
+    wstring old;
+    for (const wstring& path : oc::ExportTargets(job.calendar.year, dir, job.html, job.pdf, job.png))
+        if (oc::FileExists(path)) old += L"\r\n" + path;
+    if (old.empty()) return true;
+    if (MessageBoxW(g_wnd, (L"下列檔案已存在，要覆寫嗎？\r\n" + old).c_str(), L"確認覆寫", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES)
+        return !g_exiting;
+    if (!g_exiting) Status(L"已取消匯出");
+    return false;
+}
+
+void StartExport(bool html, bool pdf, bool png) {
+    if (g_busy || g_asking || g_exiting) return;
     const auto found = g_data.calendars.find(g_set.year);
-    job->hasCalendar = found != g_data.calendars.end();
-    if (job->hasCalendar) job->calendar = found->second;
-    job->outDir = g_set.outDir;
+    if (found == g_data.calendars.end()) {
+        Status(L"尚未匯入 CSV");
+        g_asking = true;
+        MessageBoxW(g_wnd, L"匯出失敗\r\n\r\n尚未匯入 CSV，請到「匯入」頁匯入。", L"匯出失敗", MB_OK | MB_ICONWARNING);
+        g_asking = false;
+        return;
+    }
+    std::unique_ptr<Job> job(new Job);
+    job->hasCalendar = true;
+    job->calendar = found->second;
     job->edge = g_edgeOverride;
     job->html = html;
     job->pdf = pdf;
     job->png = png;
     job->wm = CurrentWm();
-    if (job->outDir.empty()) { Status(L"請先指定匯出資料夾"); return; }
+    g_asking = true;
+    const bool go = AskExportTarget(*job);
+    g_asking = false;
+    if (!go) return;
     if (g_worker) { CloseHandle(g_worker); g_worker = nullptr; }
     SetBusy(true);
     Status(L"匯出中…");
@@ -474,11 +578,27 @@ void StartExport(bool html, bool pdf, bool png) {
 }
 
 void OnDone() {
+    if (g_exiting) return;   // 視窗關閉中，不再顯示訊息
     JobResult r;
     { std::lock_guard<std::mutex> lock(g_resMx); r = g_result; }
     SetBusy(false);
     Status(r.message);
-    if (r.code != oc::kExportOk) MessageBoxW(g_wnd, r.message.c_str(), kTitle, MB_OK | MB_ICONWARNING);
+    wstring files;
+    for (const wstring& path : r.report.written) files += L"\r\n" + path;
+    if (r.code == oc::kExportOk) {
+        wstring text = L"匯出完成\r\n" + files;
+        if (!r.report.warning.empty()) text += L"\r\n\r\n" + r.report.warning;
+        text += L"\r\n\r\n要開啟資料夾嗎？";
+        // 對話框開啟期間程式可能被要求結束
+        if (MessageBoxW(g_wnd, text.c_str(), L"匯出完成", MB_YESNO | MB_ICONINFORMATION | MB_DEFBUTTON2) == IDYES && !g_exiting)
+            OpenFolder(r.outDir);
+        return;
+    }
+    wstring text = L"匯出失敗\r\n";
+    if (r.report.failed.empty()) text += L"\r\n" + r.message;
+    for (const wstring& reason : r.report.failed) text += L"\r\n" + reason;
+    if (!files.empty()) text += L"\r\n\r\n已完成匯出：" + files;
+    MessageBoxW(g_wnd, text.c_str(), L"匯出失敗", MB_OK | MB_ICONWARNING);
 }
 
 // ================= 程式內預覽 =================
@@ -630,7 +750,7 @@ LRESULT CALLBACK ViewProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 struct Card { int page, y, h; };
 const Card kCards[] = {
     { -1, 12, 64 },                                                                       // 標題
-    { kPageAbout, 136, 100 },                                                             // 版權：程式資訊
+    { kPageAbout, 136, 92 }, { kPageAbout, 450, 130 },                                    // 版權：程式資訊、作者與授權
     { kPageImport, 136, 132 }, { kPageImport, 280, -92 }, { kPageImport, -80, 40 },       // 行事曆資料、底圖、資料檔
     { kPagePreview, 136, 60 },                                                            // 預覽工具列
     { kPageExport, 136, 132 }, { kPageExport, 280, 136 }                                  // 匯出設定、匯出動作
@@ -657,6 +777,10 @@ void PaintMain(HWND h, HDC target) {
             const RECT card = { ui::S(16), ui::S(c.y), r.right - ui::S(16), ui::S(c.y + c.h) };
             ui::Panel(dc, card, ui::S(10), ui::kCard, ui::kLine, ui::S(1));
         }
+    if (g_page == kPageAbout) {    // 作者卡片右下角的標誌（原圖 206×256）
+        const RECT logo = { r.right - ui::S(118), ui::S(460), r.right - ui::S(28), ui::S(572) };
+        ui::DrawPng(dc, g_inst, kResBobLogo, logo);
+    }
     if (g_page == kPageImport) {   // 底圖清單的外框
         const RECT frame = { ui::S(32), ui::S(416), r.right - ui::S(32), r.bottom - ui::S(104) };
         ui::Panel(dc, frame, ui::S(8), ui::kCard, ui::kLine, ui::S(1));
@@ -688,8 +812,10 @@ void Layout() {
 // 字型以外、隨 DPI 改變的尺寸
 void ApplyMetrics() {
     TabCtrl_SetItemSize(g_tab, ui::S(120), ui::S(36));
-    for (int id : { ID_YEAR, ID_PV_MODE, ID_WM_OPACITY, ID_WM_FIT }) ui::SizeCombo(H(id), 36);
-    SendMessageW(H(ID_WM_LIST), LB_SETITEMHEIGHT, 0, ui::S(24));
+    for (int id : { ID_YEAR, ID_PV_MODE, ID_WM_OPACITY, ID_WM_FIT, ID_WM_VIEW }) ui::SizeCombo(H(id), 36);
+    SendMessageW(g_wmRows, LB_SETITEMHEIGHT, 0, ui::S(24));
+    FreeThumbnails();   // DPI 改變時依新尺寸重做
+    ui::SetThumbnails(g_wmGrid, Thumbnails());
     HICON logo = nullptr;
     if (SUCCEEDED(LoadIconWithScaleDown(g_inst, MAKEINTRESOURCEW(1), ui::S(48), ui::S(48), &logo))) {
         for (int id : { ID_LOGO, ID_ABOUT_LOGO }) SendMessageW(H(id), STM_SETICON, reinterpret_cast<WPARAM>(logo), 0);
@@ -727,7 +853,9 @@ void BuildUi() {
     Button(kPageImport, L"匯入 CSV", 336, 180, 120, ID_IMPORT);
     Static(kPageImport, L"", 32, 228, 32, 28, ID_TOTALS, 0, kStretch, ui::KeyFont());
     Static(kPageImport, L"底圖浮水印", 32, 290, 100, 24, 0, 0, 0, ui::HeadingFont());
-    Static(kPageImport, L"", 140, 290, 32, 24, ID_WM_NAME, SS_NOPREFIX | SS_ENDELLIPSIS, kStretch);
+    Static(kPageImport, L"", 140, 290, 150, 24, ID_WM_NAME, SS_NOPREFIX | SS_ENDELLIPSIS, kStretch);
+    Combo(kPageImport, 32, 284, 110, ID_WM_VIEW);
+    g_ctl.back().flags = kRight;
     Button(kPageImport, L"匯入底圖", 32, 324, 104, ID_WM_IMPORT);
     Button(kPageImport, L"上移", 148, 324, 72, ID_WM_UP);
     Button(kPageImport, L"下移", 232, 324, 72, ID_WM_DOWN);
@@ -737,8 +865,11 @@ void BuildUi() {
     Combo(kPageImport, 124, 368, 104, ID_WM_OPACITY);
     Static(kPageImport, L"顯示方式", 240, 368, 76, 36);
     Combo(kPageImport, 324, 368, 140, ID_WM_FIT);
-    ui::TrackList(Make(kPageImport, L"LISTBOX", L"", LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP,
-                       36, 420, 36, 108, ID_WM_LIST, kStretch | kFill), WM_APP_REORDER);
+    g_wmRows = Make(kPageImport, L"LISTBOX", L"", LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP,
+                    36, 420, 36, 108, ID_WM_LIST, kStretch | kFill);
+    ui::TrackList(g_wmRows, WM_APP_REORDER);
+    g_wmGrid = Make(kPageImport, ui::kGridClass, L"", WS_VSCROLL | WS_TABSTOP, 36, 420, 36, 108, ID_WM_OTHER, kStretch | kFill);
+    ui::TrackList(g_wmGrid, WM_APP_REORDER);
     Static(kPageImport, L"", 32, 71, 32, 22, ID_DATAPATH, SS_NOPREFIX | SS_PATHELLIPSIS, kStretch | kBottom);
     SetTxt(ID_DATAPATH, (g_fallback ? L"設定檔（程式資料夾無法寫入）：" : L"設定檔：") + g_dataPath);
 
@@ -757,8 +888,9 @@ void BuildUi() {
 
     int line = ID_NOTE_LINE;
     for (const NoteCard& c : kNoteCards) {
-        Static(c.page, c.title, 32, c.y + 10, 200, 24, 0, 0, 0, ui::HeadingFont());
-        int y = c.y + 44;
+        const bool compact = c.page == kPageAbout;   // 版權頁卡片較多，間距縮小
+        Static(c.page, c.title, 32, c.y + (compact ? 8 : 10), 200, 24, 0, 0, 0, ui::HeadingFont());
+        int y = c.y + (compact ? 36 : 44);
         for (const wchar_t* text : c.lines) {
             if (!text) break;
             Static(c.page, text, 32, y, 32, 24, line++, SS_NOPREFIX | SS_ENDELLIPSIS, kStretch);
@@ -766,10 +898,19 @@ void BuildUi() {
         }
     }
 
-    Make(kPageAbout, L"STATIC", L"", SS_ICON | SS_REALSIZEIMAGE, 32, 162, 48, 48, ID_ABOUT_LOGO);
-    Static(kPageAbout, kTitle, 96, 148, 32, 28, ID_ABOUT_NAME, 0, kStretch, ui::TitleFont());
-    Static(kPageAbout, L"版本 " VER_WSTR, 96, 178, 32, 22, ID_ABOUT_VERSION, 0, kStretch);
-    Static(kPageAbout, kCopyright, 96, 202, 32, 22, ID_ABOUT_COPY, SS_NOPREFIX, kStretch);
+    Make(kPageAbout, L"STATIC", L"", SS_ICON | SS_REALSIZEIMAGE, 32, 156, 48, 48, ID_ABOUT_LOGO);
+    Static(kPageAbout, kTitle, 96, 142, 32, 28, ID_ABOUT_NAME, 0, kStretch, ui::TitleFont());
+    Static(kPageAbout, L"版本 " VER_WSTR, 96, 170, 32, 22, ID_ABOUT_VERSION, 0, kStretch);
+    Static(kPageAbout, kCopyright, 96, 192, 32, 22, ID_ABOUT_COPY, SS_NOPREFIX, kStretch);
+
+    // 作者與授權；右側留給標誌
+    Static(kPageAbout, L"作\u3000\u3000者：", 32, 459, 84, 24);
+    Static(kPageAbout, L"嘸用", 120, 459, 126, 24, ID_AUTHOR, 0, kStretch);
+    Static(kPageAbout, L"授權說明：", 32, 483, 84, 24);
+    Make(kPageAbout, WC_LINK, L"凡用於推廣 <a href=\"https://web.ija.one\">https://web.ija.one</a> 者，形式不限，", WS_TABSTOP, 120, 483, 126, 24, ID_LINK_SITE, kStretch);
+    Static(kPageAbout, L"所有檔案皆可自由使用、修改與散佈。", 120, 507, 126, 24, ID_LICENSE, 0, kStretch);
+    Static(kPageAbout, L"專案網址：", 32, 531, 84, 24);
+    Make(kPageAbout, WC_LINK, L"<a href=\"https://github.com/mybobtw\">https://github.com/mybobtw</a>", WS_TABSTOP, 120, 531, 126, 24, ID_LINK_PROJECT, kStretch);
 
     Static(-1, L"", 32, 32, 32, 22, ID_STATUS, SS_NOPREFIX | SS_PATHELLIPSIS, kStretch | kBottom);
 
@@ -780,6 +921,10 @@ void BuildUi() {
     ComboAdd(ID_WM_FIT, L"置中");
     ComboAdd(ID_WM_FIT, L"拉伸填滿");
     SendMessageW(H(ID_WM_FIT), CB_SETCURSEL, g_set.wmStretch ? 1 : 0, 0);
+    ComboAdd(ID_WM_VIEW, L"縮圖");
+    ComboAdd(ID_WM_VIEW, L"清單");
+    SendMessageW(H(ID_WM_VIEW), CB_SETCURSEL, g_set.wmList ? 1 : 0, 0);
+    ApplyWmView();
     RefreshWm();
     for (int i = 0; i < 4; i++) {
         ComboAdd(ID_PV_MODE, std::to_wstring(kViewMonths[i]) + L" 個月");
@@ -826,6 +971,13 @@ void OnCommand(int id, int code) {
     case ID_WM_LIST:
         if (code == LBN_SELCHANGE) UpdateWmButtons();
         break;
+    case ID_WM_VIEW:
+        if (code == CBN_SELCHANGE && ComboSel(ID_WM_VIEW) >= 0) {
+            g_set.wmList = ComboSel(ID_WM_VIEW) == 1;
+            SaveSettings();
+            ApplyWmView();
+        }
+        break;
     case ID_WM_OPACITY: case ID_WM_FIT:
         if (code == CBN_SELCHANGE && ComboSel(ID_WM_OPACITY) >= 0 && ComboSel(ID_WM_FIT) >= 0) {
             g_set.wmOpacity = oc::kOpacityMin + 5 * ComboSel(ID_WM_OPACITY);
@@ -870,14 +1022,7 @@ void OnCommand(int id, int code) {
         Status(warning.empty() ? L"已開啟預覽" : warning);
         break;
     }
-    case ID_OPENDIR: {
-        wstring d = Txt(ID_OUTDIR);
-        DWORD a = GetFileAttributesW(d.c_str());
-        // 只開啟資料夾，避免欄位內容被當成程式執行
-        if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) ShellExecuteW(g_wnd, L"explore", d.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        else Status(L"資料夾尚不存在");
-        break;
-    }
+    case ID_OPENDIR: OpenFolder(Txt(ID_OUTDIR)); break;
     default: break;
     }
 }
@@ -937,6 +1082,11 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     case WM_NOTIFY: {
         const NMHDR* n = reinterpret_cast<const NMHDR*>(l);
+        // 只開啟固定的兩個 https 網址，由系統預設瀏覽器處理
+        if ((n->idFrom == ID_LINK_SITE || n->idFrom == ID_LINK_PROJECT) && (n->code == NM_CLICK || n->code == NM_RETURN)) {
+            ShellExecuteW(h, L"open", n->idFrom == ID_LINK_SITE ? kSiteUrl : kProjectUrl, nullptr, nullptr, SW_SHOWNORMAL);
+            return 0;
+        }
         if (n->idFrom == ID_TAB && n->code == TCN_SELCHANGE) {
             int page = TabCtrl_GetCurSel(g_tab);
             ShowPage(page);
@@ -1077,9 +1227,10 @@ int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
     }
     LoadSettings();
 
-    INITCOMMONCONTROLSEX ic = { sizeof ic, ICC_TAB_CLASSES | ICC_STANDARD_CLASSES };
+    INITCOMMONCONTROLSEX ic = { sizeof ic, ICC_TAB_CLASSES | ICC_STANDARD_CLASSES | ICC_LINK_CLASS };
     InitCommonControlsEx(&ic);
     ui::Startup();
+    ui::RegisterGrid(hi);
 
     WNDCLASSEXW wc = { sizeof wc };
     wc.lpfnWndProc = WndProc;
@@ -1122,6 +1273,7 @@ int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         if (!IsDialogMessageW(wnd, &msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
     }
+    FreeThumbnails();
     ui::Shutdown();
     return 0;
 }
