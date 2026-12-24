@@ -17,7 +17,7 @@
 | 3 | 比照範例樣式並美化 | 完成 |
 | 4 | 月曆格子直接標出節日名稱 | 完成 |
 | 5 | 單一 EXE、每年手動匯入 CSV、匯出 HTML 與 PDF | 完成 |
-| 6 | `book.svg` 作為 logo 與 icon | 完成（已由需求 27 取代；檔案保留） |
+| 6 | `book.svg` 作為 logo 與 icon | 完成（已由需求 27 取代；檔案已移除） |
 | 7 | 不使用 PowerShell；編譯；簽章、檔案資訊、SHA-256 | 完成 |
 | 8 | 憑證與機敏文件不上傳；木馬行為檢查 | 完成（結果見下） |
 | 9 | 原始碼放 `src`、文件放 `docs`、執行檔放 `build`；刪除不必要檔案 | 完成 |
@@ -182,7 +182,6 @@ PNG 由該 PDF 以 Windows.Data.Pdf 轉出兩張（`_1.png`、`_2.png`，寬 233
 
 ```
 README.md
-book.svg          （舊版標誌，保留）
 build.bat
 .gitignore
 .gitattributes
