@@ -33,8 +33,8 @@ static const int ID_OUTDIR = 112, ID_EXP_HTML = 114, ID_EXP_PDF = 115, ID_PREVIE
 static const int ID_WM_IMPORT = 170, ID_WM_REMOVE = 171, ID_WM_NAME = 172, ID_WM_OPACITY = 173, ID_WM_FIT = 174, ID_DATAPATH = 175;
 static const int ID_STATUS = 150;
 static const int ID_WM_LIST = 176, ID_WM_UP = 177, ID_WM_DOWN = 178, ID_WM_CLEAR = 179;
-static const int ID_NOTE_FIRST = 180, ID_NOTE_LAST = 186, ID_ABOUT_FIRST = 187, ID_ABOUT_LAST = 193;
-static const int ID_LINK_DATA = 191;   // 資料說明的來源行
+static const int ID_NOTE_FIRST = 180, ID_NOTE_LAST = 186, ID_ABOUT_FIRST = 187, ID_ABOUT_LAST = 195;
+static const int ID_ABOUT_WRAP = 191, ID_LINK_TERMS = 192, ID_LINK_DATA = 193;   // 顯名聲明長句、授權條款行、來源行
 static const int ID_AUTHOR = 210, ID_LINK_SITE = 211, ID_LICENSE = 212, ID_LINK_PROJECT = 213;
 static const int ID_WM_VIEW = 214;
 static const int ID_ABOUT_LOGO = 200, ID_ABOUT_NAME = 201, ID_ABOUT_VERSION = 202, ID_ABOUT_COPY = 203;
@@ -1211,7 +1211,7 @@ static bool LogoDrawn(HWND w) {
     HGDIOBJ old = SelectObject(dc, bm);
     int blue = 0;
     if (PrintWindow(w, dc, 2 /* PW_RENDERFULLCONTENT */))
-        for (int y = MulDiv(460, dpi, 96); y < MulDiv(572, dpi, 96); y++)
+        for (int y = MulDiv(490, dpi, 96); y < MulDiv(574, dpi, 96); y++)
             for (int x = client.right - MulDiv(118, dpi, 96); x < client.right - MulDiv(28, dpi, 96); x++) {
                 const COLORREF c = GetPixel(dc, origin.x - wr.left + x, origin.y - wr.top + y);
                 if (GetBValue(c) > 180 && GetRValue(c) < 100) blue++;
@@ -1251,7 +1251,13 @@ static bool TextFits(HWND w, int tab, int first, int last) {
         GetTextExtentPoint32W(dc, text.c_str(), static_cast<int>(text.size()), &size);
         RECT r = {};
         GetWindowRect(GetDlgItem(w, id), &r);
-        const bool fits = !text.empty() && IsWindowVisible(GetDlgItem(w, id)) && Inside(w, id) && size.cx <= r.right - r.left;
+        if (id == ID_ABOUT_WRAP) {   // 自動換行：比較換行後的高度
+            RECT wrapped = { 0, 0, r.right - r.left, 0 };
+            DrawTextW(dc, text.c_str(), -1, &wrapped, DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);
+            size = { wrapped.right, wrapped.bottom };
+        }
+        const bool fits = !text.empty() && IsWindowVisible(GetDlgItem(w, id)) && Inside(w, id) && size.cx <= r.right - r.left
+                          && size.cy <= r.bottom - r.top + 1;
         if (!fits) printf("  note %d: text %ld px, control %ld px\n", id, size.cx, r.right - r.left);
         ok = ok && fits;
     }
@@ -1262,9 +1268,61 @@ static bool TextFits(HWND w, int tab, int first, int last) {
     return ok;
 }
 
+// 一行放不下時，第二行必須真的畫出來（控制項下半部有深色像素）
+static bool WrapDrawn(HWND w) {
+    Tab(w, kTabAbout);
+    Sleep(300);
+    const HWND c = GetDlgItem(w, ID_ABOUT_WRAP);
+    RECT wr, r;
+    GetWindowRect(w, &wr);
+    GetWindowRect(c, &r);
+    HDC screen = GetDC(nullptr), dc = CreateCompatibleDC(screen);
+    HBITMAP bm = CreateCompatibleBitmap(screen, wr.right - wr.left, wr.bottom - wr.top);
+    HGDIOBJ old = SelectObject(dc, bm);
+    // 寬視窗（96 DPI 下 860 以上）一行即可放下，第二行本來就是空的
+    if (r.right - r.left >= MulDiv(860, static_cast<int>(GetDpiForWindow(w)), 96)) {
+        SelectObject(dc, old);
+        DeleteObject(bm);
+        DeleteDC(dc);
+        ReleaseDC(nullptr, screen);
+        Tab(w, kTabImport);
+        return true;
+    }
+    int ink = 0;
+    if (PrintWindow(w, dc, 2 /* PW_RENDERFULLCONTENT */))
+        for (int y = (r.top + r.bottom) / 2; y < r.bottom; y++)
+            for (int x = r.left; x < r.right; x++) {
+                const COLORREF p = GetPixel(dc, x - wr.left, y - wr.top);
+                if (GetRValue(p) < 128 && GetGValue(p) < 128) ink++;
+            }
+    SelectObject(dc, old);
+    DeleteObject(bm);
+    DeleteDC(dc);
+    ReleaseDC(nullptr, screen);
+    Tab(w, kTabImport);
+    if (!ink) printf("  wrapped line not drawn (control %ld px wide)\n", r.right - r.left);
+    return ink > 0;
+}
+
+// 版權頁各行由上而下不重疊，且最後一行在狀態列之上
+static bool AboutStacked(HWND w) {
+    Tab(w, kTabAbout);
+    bool ok = true;
+    RECT prev = {}, r = {}, status = {};
+    for (int id : { 187, 188, 189, 190, 191, 192, 193, 194, 195, ID_AUTHOR, ID_LICENSE, ID_LINK_SITE, ID_LINK_PROJECT }) {
+        GetWindowRect(GetDlgItem(w, id), &r);
+        if (r.top < prev.bottom) { printf("  about %d overlaps the line above by %ld px\n", id, prev.bottom - r.top); ok = false; }
+        prev = r;
+    }
+    GetWindowRect(GetDlgItem(w, ID_STATUS), &status);
+    ok = ok && prev.bottom <= status.top;
+    Tab(w, kTabImport);
+    return ok;
+}
+
 static bool NotesFit(HWND w) { return TextFits(w, kTabNotes, ID_NOTE_FIRST, ID_NOTE_LAST); }
 static bool AboutFits(HWND w) {
-    return TextFits(w, kTabAbout, ID_ABOUT_FIRST, ID_ABOUT_LAST) && TextFits(w, kTabAbout, ID_AUTHOR, ID_LINK_PROJECT);
+    return TextFits(w, kTabAbout, ID_ABOUT_FIRST, ID_ABOUT_LAST) && TextFits(w, kTabAbout, ID_AUTHOR, ID_LINK_PROJECT) && AboutStacked(w) && WrapDrawn(w);
 }
 
 // 縮小視窗與改用 144 DPI（150%）時的版面
@@ -1441,14 +1499,16 @@ int wmain(int argc, wchar_t** argv) {
                 Check(all && NotesFit(w), "notes tab lists the image requirements");
                 Tab(w, kTabNotes);
                 Check(Shot(w, build + L"\\shot_notes.png"), "PrintWindow notes tab");
-                const std::initializer_list<int> aboutIds = { 187, 188, 189, 190, 191, 192, 193, ID_AUTHOR, ID_LINK_SITE, ID_LICENSE, ID_LINK_PROJECT, ID_ABOUT_LOGO, ID_ABOUT_NAME, ID_ABOUT_VERSION, ID_ABOUT_COPY };
+                const std::initializer_list<int> aboutIds = { 187, 188, 189, 190, 191, 192, 193, 194, 195, ID_AUTHOR, ID_LINK_SITE, ID_LICENSE, ID_LINK_PROJECT, ID_ABOUT_LOGO, ID_ABOUT_NAME, ID_ABOUT_VERSION, ID_ABOUT_COPY };
                 Tab(w, kTabAbout);
                 Check(Shown(w, aboutIds, true) && Shown(w, noteIds, false) && Shown(w, importIds, false), "copyright tab shows only copyright");
                 wstring about = CtlText(w, ID_ABOUT_NAME) + CtlText(w, ID_ABOUT_VERSION) + CtlText(w, ID_ABOUT_COPY);
                 for (int id = ID_ABOUT_FIRST; id <= ID_ABOUT_LAST; id++) about += CtlText(w, id);
                 bool listed = true;
                 for (const wchar_t* part : { L"辦公日曆表產生器", L"版本 20", L"Copyright © 2026 office-calendar", L"未使用第三方函式庫",
-                                             L"Microsoft Edge", L"中華民國政府行政機關辦公日曆表", L"版權屬中華民國政府", L"行政院人事行政總處", L"政府資料開放授權條款－第1版", L"data.gov.tw/dataset/14718", L"下載 CSV 後匯入", L"官方公告" })
+                                             L"Microsoft Edge", L"中華民國政府行政機關辦公日曆表", L"版權屬中華民國政府", L"行政院人事行政總處", L"行政院人事行政總處 2026 年「中華民國政府行政機關辦公日曆表」（116 年版）",
+                                             L"此開放資料依政府資料開放授權條款（Open Government Data License）進行公眾釋出，使用者於遵守本條款各項規定之前提下，得利用之。",
+                                             L"政府資料開放授權條款：", L"data.gov.tw/license", L"data.gov.tw/dataset/14718", L"下載 CSV 後匯入", L"官方公告" })
                     listed = listed && about.find(part) != wstring::npos;
                 Check(listed && AboutFits(w), "copyright tab content");
                 Tab(w, kTabAbout);
@@ -1462,6 +1522,9 @@ int wmain(int argc, wchar_t** argv) {
                 GetClassNameW(GetDlgItem(w, ID_LINK_DATA), linkClass, 32);
                 Check(!wcscmp(linkClass, L"SysLink") && (GetWindowLongW(GetDlgItem(w, ID_LINK_DATA), GWL_STYLE) & WS_TABSTOP)
                       && Has(CtlText(w, ID_LINK_DATA), L"<a href=\"https://data.gov.tw/dataset/14718\">https://data.gov.tw/dataset/14718</a>"), "data source address is a keyboard reachable link");
+                GetClassNameW(GetDlgItem(w, ID_LINK_TERMS), linkClass, 32);
+                Check(!wcscmp(linkClass, L"SysLink") && (GetWindowLongW(GetDlgItem(w, ID_LINK_TERMS), GWL_STYLE) & WS_TABSTOP)
+                      && Has(CtlText(w, ID_LINK_TERMS), L"<a href=\"https://data.gov.tw/license\">https://data.gov.tw/license</a>"), "license terms address is a keyboard reachable link");
                 Check(LogoDrawn(w), "bob.tw logo drawn at the lower right");
                 Tab(w, kTabAbout);
                 Check(Shot(w, build + L"\\shot_about.png"), "PrintWindow copyright tab");

@@ -108,7 +108,8 @@ void PaintText(HWND h, HDC dc, const RECT& r) {
     std::wstring s(static_cast<size_t>(GetWindowTextLengthW(h)) + 1, L'\0');
     GetWindowTextW(h, &s[0], static_cast<int>(s.size()));
     const LONG_PTR style = GetWindowLongPtrW(h, GWL_STYLE);
-    UINT format = DT_SINGLELINE | DT_VCENTER;
+    // SS_EDITCONTROL：自動換行的多行文字；其餘為垂直置中的單行
+    UINT format = (style & SS_EDITCONTROL) ? DT_WORDBREAK | DT_EDITCONTROL : DT_SINGLELINE | DT_VCENTER;
     if (style & SS_NOPREFIX) format |= DT_NOPREFIX;
     if ((style & SS_ELLIPSISMASK) == SS_PATHELLIPSIS) format |= DT_PATH_ELLIPSIS;
     else if ((style & SS_ELLIPSISMASK) == SS_ENDELLIPSIS) format |= DT_END_ELLIPSIS;

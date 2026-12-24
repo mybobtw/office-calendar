@@ -64,7 +64,7 @@ build.bat
 
 - 程式沒有任何網路程式碼；`build.bat audit` 確認未匯入網路、程式注入、鍵盤攔截相關函式
 - 寫入範圍僅限：執行檔資料夾中的 XML 資料檔、`%APPDATA%\office-calendar\`、使用者指定的匯出資料夾、系統暫存資料夾；不寫入登錄機碼，不常駐背景
-- 唯一啟動的外部程式是 Microsoft Edge（無介面模式匯出 PDF，停用擴充功能與背景連線，隨工作物件一併結束），以及使用者按下按鈕或連結時由系統開啟預覽檔、資料夾，或版權頁的三個固定網址 `https://data.gov.tw/dataset/14718`、`https://web.ija.one`、`https://github.com/mybobtw`（由預設瀏覽器連線，程式本身不連網）
+- 唯一啟動的外部程式是 Microsoft Edge（無介面模式匯出 PDF，停用擴充功能與背景連線，隨工作物件一併結束），以及使用者按下按鈕或連結時由系統開啟預覽檔、資料夾，或版權頁的四個固定網址 `https://data.gov.tw/license`、`https://data.gov.tw/dataset/14718`、`https://web.ija.one`、`https://github.com/mybobtw`（由預設瀏覽器連線，程式本身不連網）
 - 可用 Defender 掃描：
 
 ```
@@ -78,6 +78,11 @@ build.bat
 3. 建立 GitHub Release，附上 `build\office-calendar_x64.exe` 與 `.sha256`（不得附上 `build\` 中的 XML，內含使用者資料），標籤使用檔案版本號。
 
 ## 更新紀錄
+
+### 第八版（`20261224_142330`）
+
+- 版權頁加入完整顯名聲明（與 README 逐字相同），授權條款網址 https://data.gov.tw/license 可點按；長句自動換行
+- 版權頁版面收緊以容納新增內容；最小視窗大小不變（用戶區 680×620）
 
 ### 第七版（`20261224_135108`）
 
