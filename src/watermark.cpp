@@ -106,18 +106,16 @@ void ApplyWatermark(std::string& html, const Watermark& wm) {
     if (head == std::string::npos) return;
     const int opacity = wm.opacity < kOpacityMin ? kOpacityMin : wm.opacity > kOpacityMax ? kOpacityMax : wm.opacity;
     const std::string alpha = std::string("0.") + (opacity < 10 ? "0" : "") + std::to_string(opacity);
+    // 只畫在各月份的日期格線內（不含星期列）並留內距，整張圖完整顯示、不裁切；圖檔在 CSS 中只嵌入一次
     std::string css = "<style>\r\n"
-        "article { position: relative; }\r\n"
-        "article::before { content: \"\"; position: absolute; inset: 0; z-index: 0; pointer-events: none; "
+        ".grid:not(.wk) { position: relative; z-index: 0; }\r\n"
+        ".grid:not(.wk)::before { content: \"\"; position: absolute; inset: 4px 6px; z-index: -1; pointer-events: none; "
         "-webkit-print-color-adjust: exact; print-color-adjust: exact; opacity: " + alpha + "; "
         "background: url(\"data:" + wm.mime + ";base64," + Base64(wm.bytes) + "\") center / "
-        + (wm.cover ? "cover" : "contain") + " no-repeat; }\r\n"
-        "article > header, article > main { position: relative; z-index: 1; }\r\n"
-        // 文字後方墊半透明白底並加深灰字，確保底圖上仍清楚易讀
-        "header h1, header p, footer span { background: rgba(255, 255, 255, .6); border-radius: 4px; }\r\n"
-        "header h1, header p { width: fit-content; margin: 0 auto; padding: 0 8px; }\r\n"
+        + (wm.stretch ? "100% 100%" : "contain") + " no-repeat; }\r\n"
+        // 日期後方墊半透明白底並加深灰字，確保底圖上仍清楚易讀
         ".grid div:not(.off):not(.named) { background: rgba(255, 255, 255, .5); }\r\n"
-        "header p, .grid div:not(.named) small { color: #37474f; }\r\n"
+        ".grid div:not(.named) small { color: #37474f; }\r\n"
         "</style>";
     html.insert(head, css);
 }

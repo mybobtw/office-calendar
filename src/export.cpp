@@ -1,5 +1,6 @@
 // 匯出相關實作
 #include "export.h"
+#include "preview.h"
 #include <windows.h>
 #include <shlobj.h>
 #include <shlwapi.h>
@@ -211,7 +212,26 @@ bool ExportPdf(const std::wstring& edge, const std::string& html, const std::wst
     return ok;
 }
 
-int ExportAll(const Calendar& cal, const std::wstring& outDir, bool html, bool pdf,
+static std::wstring TempFile(const wchar_t* suffix) {
+    static volatile LONG counter = 0;
+    wchar_t base[MAX_PATH + 1];
+    DWORD n = GetTempPathW(MAX_PATH + 1, base);
+    if (!n || n > MAX_PATH) return std::wstring();
+    return std::wstring(base) + L"office-calendar_png_" + std::to_wstring(GetCurrentProcessId()) + L"_"
+           + std::to_wstring(InterlockedIncrement(&counter)) + suffix;
+}
+
+// 由 PDF 兩頁轉出 <stem>_1.png、<stem>_2.png（A4 橫向 200 dpi）；兩頁都轉成功才寫檔
+static bool WritePngs(const std::wstring& pdfPath, const std::wstring& stem, std::wstring& err) {
+    std::string pdf;
+    std::vector<std::string> pages;
+    if (!ReadFileAll(pdfPath, pdf, err, 256 * 1024 * 1024) || !RenderPdfPages(pdf, 2339, 2, pages, err, true)) return false;
+    for (size_t i = 0; i < pages.size(); i++)
+        if (!AtomicWrite(stem + L"_" + std::to_wstring(i + 1) + L".png", pages[i], err)) return false;
+    return true;
+}
+
+int ExportAll(const Calendar& cal, const std::wstring& outDir, bool html, bool pdf, bool png,
               const std::wstring& edgeOverride, std::wstring& message, const Watermark* wm) {
     std::string page;
     std::wstring warning, err;
@@ -231,16 +251,33 @@ int ExportAll(const Calendar& cal, const std::wstring& outDir, bool html, bool p
         message = L"已匯出 " + stem + L".html";
     }
     int code = kExportOk;
-    if (pdf) {
-        std::wstring edge = FindEdge(edgeOverride);
-        if (edge.empty()) {
-            err = L"找不到 Microsoft Edge，請執行 winget install Microsoft.Edge";
-            code = kExportPdfFail;
-        } else if (!ExportPdf(edge, page, stem + L".pdf", err)) {
-            code = kExportPdfFail;
-        }
+    const auto append = [&message](const std::wstring& text) {
         if (!message.empty()) message += L"；";
-        message += code == kExportOk ? L"已匯出 " + stem + L".pdf" : L"PDF 匯出失敗：" + err;
+        message += text;
+    };
+    if (pdf || png) {
+        const std::wstring edge = FindEdge(edgeOverride);
+        if (edge.empty()) {
+            const wchar_t* formats = pdf && png ? L"PDF、PNG" : pdf ? L"PDF" : L"PNG";
+            append(std::wstring(formats) + L" 匯出失敗：找不到 Microsoft Edge，請執行 winget install Microsoft.Edge");
+            code = kExportPdfFail;
+        } else {
+            bool havePdf = false;
+            if (pdf) {
+                havePdf = ExportPdf(edge, page, stem + L".pdf", err);
+                if (!havePdf) code = kExportPdfFail;
+                append(havePdf ? L"已匯出 " + stem + L".pdf" : L"PDF 匯出失敗：" + err);
+            }
+            if (png) {
+                // 有剛匯出的 PDF 就直接轉換，否則先產生暫存 PDF
+                const std::wstring temp = havePdf ? std::wstring() : TempFile(L".pdf");
+                const std::wstring source = havePdf ? stem + L".pdf" : temp;
+                const bool ok = (havePdf || ExportPdf(edge, page, temp, err)) && WritePngs(source, stem, err);
+                if (!temp.empty()) DeleteFileW(temp.c_str());
+                append(ok ? L"已匯出 " + stem + L"_1.png、_2.png" : L"PNG 匯出失敗：" + err);
+                if (!ok && code == kExportOk) code = kExportPngFail;
+            }
+        }
     }
     if (!warning.empty()) message += L"（" + warning + L"）";
     return code;

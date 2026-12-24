@@ -11,7 +11,7 @@ struct Watermark {
     std::string bytes;            // 原始圖檔內容
     std::string mime;             // 依內容判定
     int opacity = kOpacityDefault;
-    bool cover = true;            // true 填滿、false 置中（完整顯示整張圖）
+    bool stretch = false;         // false 置中（維持比例）、true 拉伸填滿；兩者都完整顯示整張圖
 };
 
 // 讀取並實際解碼圖檔（PNG/JPEG/BMP/GIF，系統有解碼器時含 WEBP）

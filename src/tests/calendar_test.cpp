@@ -127,11 +127,17 @@ static void TestWatermark(const oc::Calendar& cal, const std::string& golden) {
     mark.bytes = png;
     mark.mime = "image/png";
     CHECK(oc::RenderHtml(cal, marked, warning, err, &mark) && marked.find("data:image/png;base64," + oc::Base64(png)) != std::string::npos, "data URI embedded");
-    CHECK(marked.find("opacity: 0.15;") != std::string::npos && marked.find("center / cover") != std::string::npos, "default opacity and cover");
-    mark.opacity = 5; mark.cover = false;
-    CHECK(oc::RenderHtml(cal, marked, warning, err, &mark) && marked.find("opacity: 0.05;") != std::string::npos && marked.find("center / contain") != std::string::npos, "5% and contain");
-    const size_t at = marked.find("<style>\r\narticle {"), end = marked.find("</head>");
+    CHECK(marked.find("opacity: 0.15;") != std::string::npos && marked.find("center / contain") != std::string::npos
+          && marked.find("inset: 4px 6px;") != std::string::npos, "default opacity, contain, inner margin");
+    mark.opacity = 5; mark.stretch = true;
+    CHECK(oc::RenderHtml(cal, marked, warning, err, &mark) && marked.find("opacity: 0.05;") != std::string::npos && marked.find("center / 100% 100%") != std::string::npos, "5% and stretch");
+    const size_t at = marked.find("<style>\r\n.grid:not(.wk) {"), end = marked.find("</head>");
     CHECK(at != std::string::npos && marked.substr(0, at) + marked.substr(end) == golden, "watermark only adds one style block");
+    const std::string style = marked.substr(at, end - at), data = "base64," + oc::Base64(png);
+    CHECK(style.find(data) != std::string::npos && marked.find(data) == marked.rfind(data), "image embedded once");
+    CHECK(style.find(".grid:not(.wk)::before {") != std::string::npos && style.find("article") == std::string::npos
+          && style.find("header") == std::string::npos && style.find("footer") == std::string::npos
+          && style.find("main") == std::string::npos && style.find("section") == std::string::npos, "watermark limited to day grids");
 }
 
 static void TestStore(const oc::Calendar& cal, const std::wstring& dataDir) {
@@ -150,7 +156,7 @@ static void TestStore(const oc::Calendar& cal, const std::wstring& dataDir) {
     a.settings.year = 2027;
     a.settings.wmName = L"底圖.png";
     a.settings.wmOpacity = 25;
-    a.settings.wmCover = false;
+    a.settings.wmStretch = true;
     a.settings.previewMonths = 12;
     a.wmBytes.assign("\x00\x01\xFF\xFE測試", 10);
     a.calendars[2027] = cal;
@@ -159,12 +165,22 @@ static void TestStore(const oc::Calendar& cal, const std::wstring& dataDir) {
     CHECK(oc::SaveData(xml, a, err), "save xml");
     CHECK(oc::LoadData(xml, legacy, b, message) == oc::LoadState::Loaded && message.empty(), "load xml");
     CHECK(b.settings.outDir == a.settings.outDir && b.settings.year == 2027 && b.settings.wmName == a.settings.wmName
-          && b.settings.wmOpacity == 25 && !b.settings.wmCover && b.settings.previewMonths == 12, "settings round-trip");
+          && b.settings.wmOpacity == 25 && b.settings.wmStretch && b.settings.previewMonths == 12, "settings round-trip");
     CHECK(b.wmBytes == a.wmBytes, "watermark bytes round-trip");
     CHECK(b.calendars.size() == 1 && b.calendars[2027].days.size() == 365 && b.calendars[2027].days[1].name == a.calendars[2027].days[1].name
           && b.calendars[2027].work == cal.work && b.calendars[2027].off == cal.off, "calendar round-trip");
     std::string bytes;
     CHECK(oc::ReadFileAll(xml, bytes, err) && bytes.find("encoding=\"UTF-8\"") != std::string::npos, "UTF-8 declaration");
+
+    // 舊版的填滿值（cover="1"）載入後視為置中
+    {
+        std::string old = bytes;
+        const size_t pos = old.find("stretch=\"1\"");
+        CHECK(pos != std::string::npos, "stretch attribute written");
+        if (pos != std::string::npos) old.replace(pos, 11, "cover=\"1\"");
+        oc::AppData c;
+        CHECK(oc::FromXml(old, c, err) && !c.settings.wmStretch && c.settings.wmName == a.settings.wmName, "old fill value loads as contain");
+    }
 
     // 損毀與不安全內容：保留原檔
     const std::string dtd = "<?xml version=\"1.0\"?><!DOCTYPE a [<!ENTITY x \"y\">]><officeCalendar version=\"1\"/>";

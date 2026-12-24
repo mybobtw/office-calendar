@@ -9,16 +9,18 @@
 #include <winrt/Windows.Storage.Streams.h>
 #pragma warning(pop)
 #include <string.h>
+#include <mutex>
 
 #pragma comment(lib, "runtimeobject.lib")
 #pragma comment(lib, "oleaut32.lib")
 #pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "gdi32.lib")
 
 namespace oc {
 
 namespace {
 
-void Render(const std::string& pdf, unsigned width, std::vector<std::string>& pages) {
+void Render(const std::string& pdf, unsigned width, bool png, std::vector<std::string>& pages) {
     using namespace winrt;
     using namespace winrt::Windows::Data::Pdf;
     using namespace winrt::Windows::Storage::Streams;
@@ -37,7 +39,8 @@ void Render(const std::string& pdf, unsigned width, std::vector<std::string>& pa
         InMemoryRandomAccessStream output;
         PdfPageRenderOptions options;
         options.DestinationWidth(width);
-        options.BitmapEncoderId(winrt::Windows::Graphics::Imaging::BitmapEncoder::BmpEncoderId());
+        using winrt::Windows::Graphics::Imaging::BitmapEncoder;
+        options.BitmapEncoderId(png ? BitmapEncoder::PngEncoderId() : BitmapEncoder::BmpEncoderId());
         page.RenderToStreamAsync(output, options).get();
 
         const uint32_t size = static_cast<uint32_t>(output.Size());
@@ -52,7 +55,10 @@ void Render(const std::string& pdf, unsigned width, std::vector<std::string>& pa
 
 }  // namespace
 
-bool RenderPdfPages(const std::string& pdf, unsigned width, unsigned count, std::vector<std::string>& pages, std::wstring& err) {
+bool RenderPdfPages(const std::string& pdf, unsigned width, unsigned count, std::vector<std::string>& pages, std::wstring& err, bool png) {
+    // 預覽與匯出可能同時進行，清除工廠快取時不可有另一個轉換在執行
+    static std::mutex mx;
+    std::lock_guard<std::mutex> lock(mx);
     pages.clear();
     bool ok = false;
     try {
@@ -62,7 +68,7 @@ bool RenderPdfPages(const std::string& pdf, unsigned width, unsigned count, std:
         return false;
     }
     try {
-        Render(pdf, width, pages);
+        Render(pdf, width, png, pages);
         ok = pages.size() == count;
         if (!ok) err = L"PDF 頁數不符";
     } catch (const winrt::hresult_error& e) {

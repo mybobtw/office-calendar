@@ -87,7 +87,7 @@ bool ToXml(const AppData& data, std::string& out, wstring& err) {
     x.Start(L"watermark");
     x.Attr(L"name", s.wmName);
     x.Attr(L"opacity", Num(s.wmOpacity));
-    x.Attr(L"cover", s.wmCover ? L"1" : L"0");
+    x.Attr(L"stretch", s.wmStretch ? L"1" : L"0");
     if (!data.wmBytes.empty()) {
         const std::string b = Base64(data.wmBytes);
         x.Text(wstring(b.begin(), b.end()));
@@ -180,7 +180,7 @@ bool FromXml(const std::string& xml, AppData& data, wstring& err) {
             } else if (element == L"watermark") {
                 result.settings.wmName = attr(L"name");
                 result.settings.wmOpacity = number(L"opacity", kOpacityDefault, kOpacityMin, kOpacityMax);
-                result.settings.wmCover = number(L"cover", 1, 0, 1) != 0;
+                result.settings.wmStretch = number(L"stretch", 0, 0, 1) != 0;   // 舊版 cover 屬性忽略，視為置中
                 if (empty) element.clear();
             } else if (element == L"calendar") {
                 calendarYear = number(L"year", 0, 1912, 2100);
@@ -250,7 +250,6 @@ bool Migrate(const wstring& dir, AppData& data, wstring& skipped) {
         s.year = number(L"year", 0, 1912, 2100);
         s.wmName = get(L"wmName");
         s.wmOpacity = number(L"wmOpacity", kOpacityDefault, kOpacityMin, kOpacityMax);
-        s.wmCover = number(L"wmCover", 1, 0, 1) != 0;
     }
     WIN32_FIND_DATAW fd;
     HANDLE f = FindFirstFileW((dir + L"\\csv\\*.csv").c_str(), &fd);

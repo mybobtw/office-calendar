@@ -32,11 +32,13 @@ winget install Microsoft.VisualStudio.2022.BuildTools --override "--add Microsof
 | 路徑 | 內容 |
 |---|---|
 | `src\calendar.*` | CSV、農曆、節氣、HTML |
-| `src\export.*` | 檔案寫入、Edge 匯出 PDF |
-| `src\preview.*` | 以 Windows.Data.Pdf 顯示預覽 |
+| `src\export.*` | 檔案寫入、Edge 匯出 PDF、PNG |
+| `src\preview.*` | 以 Windows.Data.Pdf 將 PDF 轉成圖片（預覽與 PNG） |
 | `src\watermark.*` | 底圖驗證（WIC）與嵌入 |
 | `src\store.*` | XML 資料檔（XmlLite）與舊資料轉入 |
-| `src\main.cpp` | 介面、命令列 |
+| `src\main.cpp` | 介面版面、命令列 |
+| `src\ui.*` | DPI 縮放、字型、色彩、雙緩衝、圓角面板與自繪控制項（GDI+） |
+| `src\app.manifest` | 宣告 Per-Monitor V2 DPI 感知（建置時併入執行檔資訊清單） |
 | `src\tools\` | 建置工具（圖示、農曆資料表） |
 | `src\tests\` | 測試與測試資料 |
 
@@ -76,9 +78,16 @@ build.bat
 
 ## 更新紀錄
 
+### 第三版（`20261224_094232`）
+
+- 介面改版：基準字型 14px、圓角面板與加大間距、按鈕／下拉選單／頁籤四種狀態（未選取頁籤以頁籤色框線與文字呈現，與停用灰色區分）、反鋸齒與雙緩衝、支援高 DPI（匯出的行事曆內容不變）
+- 匯入與匯出分成不同頁籤，順序為「匯入」「行事曆預覽」「匯出」
+- 底圖限日期格線內且不裁切（置中為預設，舊的「填滿」改為置中，另有「拉伸填滿」）；重複執行時顯示提醒
+- 新增 PNG 匯出（兩張，A4 橫向 200 dpi）；命令列 `--export` 一併寫出 PNG；結束代碼 5 表示只有 PNG 失敗
+
 ### 第二版
 
-- 新增底圖（浮水印）：匯入、移除、不透明度、填滿／置中；命令列 `--watermark`、`--opacity`
+- 新增底圖（浮水印）：匯入、移除、不透明度、置中／拉伸填滿；命令列 `--watermark`、`--opacity`
 - 資料與設定改存與執行檔同主檔名的 XML，舊版 ini／CSV 自動轉入
 - 預覽可選每頁 1、3、6、12 個月
 - 移除排程、系統匣與開機自動啟動；關閉視窗即結束程式

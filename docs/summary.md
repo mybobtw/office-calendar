@@ -1,10 +1,11 @@
 # 專案彙整
 
-辦公日曆表產生器（office-calendar）的完整紀錄。內容對應執行檔版本 `20261223_230335`。
+辦公日曆表產生器（office-calendar）的完整紀錄。內容對應執行檔版本 `20261224_094232`（已發佈）。
+前一版 `20261223_230335` 不含匯入／匯出分頁、PNG 匯出與介面改版。
 
 ## 目的
 
-將「政府行政機關辦公日曆表」CSV 製作成美化的年度行事曆，以單一 Windows x64 執行檔提供匯入、檢視與匯出 HTML／PDF。
+將「政府行政機關辦公日曆表」CSV 製作成美化的年度行事曆，以單一 Windows x64 執行檔提供匯入、檢視與匯出 PNG／HTML／PDF。
 起始資料為 116 年（西元 2027 年）。
 
 ## 需求與狀態
@@ -20,7 +21,7 @@
 | 7 | 不使用 PowerShell；編譯；簽章、檔案資訊、SHA-256 | 完成 |
 | 8 | 憑證與機敏文件不上傳；木馬行為檢查 | 完成（結果見下） |
 | 9 | 原始碼放 `src`、文件放 `docs`、執行檔放 `build`；刪除不必要檔案 | 完成 |
-| 10 | commit、push GitHub 與 release | commit 完成；推送與發佈在本文件提交後進行 |
+| 10 | commit、push GitHub 與 release | 已發佈 `v20261224_094232` |
 | 11 | 在程式內顯示行事曆成果 | 完成 |
 | 12 | 「行事曆」與「行事曆預覽」頁籤對調 | 完成 |
 | 13 | 匯入圖檔作為年曆底圖（浮水印） | 完成 |
@@ -28,15 +29,21 @@
 | 15 | 預覽可選 1、3、6、12 個月 | 完成（取代原本的上半年／下半年按鈕） |
 | 16 | 取消「排程」頁籤 | 完成。原有排程、系統匣、開機自動啟動功能已移除 |
 | 17 | 匯整所有資料寫入 .md | 本文件 |
+| 18 | 匯入、匯出拆分到不同頁籤；匯出 PNG、HTML、PDF | 完成 |
+| 19 | 頁籤順序：匯入、預覽、匯出 | 完成 |
+| 20 | 底圖限制在日期格線內、整張顯示不裁切 | 完成（置中為預設；舊的填滿改為置中） |
+| 21 | 偵測重複執行並提醒 | 完成 |
+| 22 | 介面改版：14px 基準字型、圓角面板、四種控制項狀態、反鋸齒與雙緩衝、高 DPI | 完成（系統訊息框、檔案對話框與輸入框右鍵選單維持系統樣式） |
 
 需求 16 使本程式不適用專案通用規範（AGENTS.md）第 9–11 條的排程、系統匣與開機啟動要求；規範檔本身未修改。
 
 ## 功能與使用方式
 
 1. 執行 `office-calendar_x64.exe`（啟動時檢查 Microsoft Edge，缺少時提示 `winget install Microsoft.Edge`）。
-2. 「行事曆」頁：匯入 CSV、選擇年度、指定匯出資料夾、匯出 HTML／PDF、開啟瀏覽器預覽、開啟資料夾、設定底圖。
+2. 「匯入」頁（啟動時顯示）：匯入 CSV、選擇年度、設定底圖、顯示資料檔路徑。
 3. 「行事曆預覽」頁：在程式內檢視。
-4. 關閉視窗即結束程式。
+4. 「匯出」頁：指定匯出資料夾，匯出 PNG／HTML／PDF、開啟瀏覽器預覽、開啟資料夾。
+5. 關閉視窗即結束程式。重複啟動會提醒已在執行中，按「確定」切換到原有視窗。
 
 命令列與各項細節見[使用說明](usage.md)。
 
@@ -56,7 +63,7 @@
 |---|---|
 | `officeCalendar version="1"` | 根元素 |
 | `settings` | `outDir`、`year`、`lastResult`、`previewMonths` |
-| `watermark` | 屬性 `name`、`opacity`、`cover`；內容為圖檔 base64 |
+| `watermark` | 屬性 `name`、`opacity`、`stretch`；內容為圖檔 base64 |
 | `calendars/calendar year` | 各匯入年度 |
 | `day` | `date`、`off`、`note` |
 
@@ -65,8 +72,9 @@ XML 含使用者資料，不納入版本庫與發佈。
 
 ## 底圖（浮水印）
 
-PNG、JPG、BMP、GIF（系統有解碼器時含 WEBP），上限 20 MB；不透明度 5–60%（預設 15%）；填滿或置中。
-以 base64 內嵌於 HTML，套用於預覽、PDF 與瀏覽器預覽。未設定時 HTML 與基準檔逐位元組相同。
+PNG、JPG、BMP、GIF（系統有解碼器時含 WEBP），上限 20 MB；不透明度 5–60%（預設 15%）；置中（預設）或拉伸填滿，皆不裁切。
+以 base64 內嵌於 HTML（CSS 中只嵌一次），套用於預覽、PNG、PDF 與瀏覽器預覽。未設定時 HTML 與基準檔逐位元組相同。
+底圖範圍限各月份的日期格線（`.grid:not(.wk)`），置中／拉伸填滿皆以該範圍（扣除內距 4px、6px）計算，整張圖完整顯示；標題、圖例、月份列、星期列、節日清單與月份間空白不加底圖。
 
 ## 預覽版面
 
@@ -80,6 +88,7 @@ PNG、JPG、BMP、GIF（系統有解碼器時含 WEBP），上限 20 MB；不透
 ## 匯出
 
 HTML 與 PDF 固定為 A4 橫向兩頁、每頁 6 個月，檔名 `<民國年>年行事曆`。PDF 由 Microsoft Edge 無介面模式產生。
+PNG 由該 PDF 以 Windows.Data.Pdf 轉出兩張（`_1.png`、`_2.png`，寬 2339 像素，A4 橫向 200 dpi）。
 
 ## 116 年（2027）行事曆資料
 
@@ -164,7 +173,7 @@ build.bat
 .gitignore
 .gitattributes
 docs\        summary.md、usage.md、build.md
-src\         main.cpp、calendar、export、preview、watermark、store、app.rc、app.ico、lunar_table.inc
+src\         main.cpp、ui、calendar、export、preview、watermark、store、app.rc、app.manifest、app.ico、lunar_table.inc
 src\tools\   make_ico.cpp、gen_lunar.cpp
 src\tests\   calendar_test.cpp、gui_test.cpp、data\
 build\       office-calendar_x64.exe、.sha256（不納入版本庫）
@@ -179,9 +188,9 @@ build\       office-calendar_x64.exe、.sha256（不納入版本庫）
 | 項目 | 值 |
 |---|---|
 | 檔名 | `office-calendar_x64.exe` |
-| 版本 | `20261223_230335` |
-| 大小 | 413,000 位元組 |
-| SHA-256 | `4bf5de0682e0059c2f41ed770c4aba3d2ed59082f4fb4795313a7697f922cf39` |
+| 版本 | `20261224_094232` |
+| 大小 | 431,944 位元組 |
+| SHA-256 | `aad4b5ccbc658712585607db571c13c966c2ea81ef8c34cd45465becf2b24e52` |
 | 簽章 | 自簽憑證 `office-calendar`，到期 2031-12-23，未加時間戳記 |
 
 重新建置會改變版本號與檢查碼；上表僅對應本次建置。
@@ -190,27 +199,29 @@ build\       office-calendar_x64.exe、.sha256（不納入版本庫）
 
 | 檢查 | 結果 |
 |---|---|
-| `build.bat test` | 86 通過、0 失敗；HTML 與基準檔相同（25950 位元組） |
+| `build.bat test` | 90 通過、0 失敗；HTML 與基準檔相同（25950 位元組） |
 | `build.bat lint` | 通過 |
 | `build.bat audit` | 通過：x64、靜態 CRT、無網路或注入相關匯入 |
-| `build.bat guitest` | 66 通過、0 失敗 |
-| `build.bat lunar` | 69032 天、0 差異 |
+| `build.bat guitest` | 101 通過、0 失敗 |
+| `build.bat lunar` | 本版未重跑（農曆資料未變更；前一版 69032 天、0 差異） |
 | `signtool verify /pa /v` | 僅一個錯誤：根憑證不受信任（自簽，屬預期） |
 | `certutil` SHA-256 | 與 `.sha256` 相同 |
 | Microsoft Defender 單檔掃描 | 未發現威脅 |
-| 命令列結束代碼 | 成功 0；CSV／圖檔／不透明度／參數錯誤 2；無 Edge 3；HTML 寫入失敗 4 |
-| 命令列輸出 | 無底圖 HTML 與基準檔相同；有無底圖的 PDF 皆兩頁 |
-| 版本庫內容 | 無憑證、金鑰、`.env`、XML；未發現私鑰、權杖或使用者路徑字串 |
+| 命令列（本版，介面測試） | 成功 0，寫出 HTML、PDF、兩張 PNG；無 Edge 3 且只寫出 HTML |
+| 命令列（前一版，本版未重測） | CSV／圖檔／不透明度／參數錯誤 2；HTML 寫入失敗 4 |
+| 工作目錄內容 | 變更檔未發現私鑰、權杖、使用者路徑或 powershell 字串 |
 
 木馬行為檢查的依據：沒有網路程式碼、匯入清單稽核、寫入範圍僅限資料檔與匯出位置、唯一啟動的外部程式為 Edge（及使用者按鈕開啟的檔案與資料夾）。這些檢查不等同第三方安全稽核。
 
 ## 已知限制
 
 - 自簽且無時間戳記：Windows 顯示不受信任；憑證到期後簽章失效
-- 介面未宣告 DPI 感知，高縮放比例的螢幕上可能模糊
+- 高 DPI 僅以 96 DPI 實機及模擬 144 DPI 的 `WM_DPICHANGED` 測試，未在實際高縮放螢幕或跨螢幕拖曳驗證
+- 介面測試的懸停外觀檢查會移動滑鼠游標，測試中請勿操作滑鼠
 - 12 個月版面字體小，適合總覽
-- 深色或對比強的底圖可能降低可讀性，可調低不透明度；測試使用的是合成圖片
-- 預覽與 PDF 需要 Microsoft Edge
+- 深色或對比強的底圖可能降低可讀性，可調低不透明度；自動測試使用合成圖片，另以一張實際使用的圖目視確認完整落在日期格線內；節日與補假的底色格會蓋住其下方的底圖
+- 預覽、PNG 與 PDF 需要 Microsoft Edge
+- 結束代碼 5（只有 PNG 失敗）未以測試觸發
 - 介面測試未涵蓋瀏覽資料夾、開啟瀏覽器預覽、開啟資料夾按鈕、PDF 被占用的訊息，以及資料夾不可寫入時的後備位置
 - 曾以舊版勾選「開機自動啟動」者，需自行刪除登錄值（見[使用說明](usage.md)）
 
@@ -220,3 +231,6 @@ build\       office-calendar_x64.exe、.sha256（不納入版本庫）
 2. 首版執行檔：匯入 CSV、程式內預覽、匯出、排程、系統匣、開機啟動、命令列
 3. 頁籤順序調整
 4. 第二版：底圖浮水印、XML 資料檔、1／3／6／12 個月預覽、移除排程相關功能
+5. 第三版：匯入／匯出分頁（順序為匯入、預覽、匯出）、PNG 匯出
+6. 底圖改為只畫在各月份的日期格內
+7. 介面改版：圓角面板、字型層級、控制項四種狀態、雙緩衝與 Per-Monitor V2 DPI 支援

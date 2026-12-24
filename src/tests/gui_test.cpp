@@ -12,6 +12,7 @@ using std::max;
 #include <gdiplus.h>
 #pragma warning(pop)
 #include <stdio.h>
+#include <initializer_list>
 #include <string>
 #include <vector>
 #include "../store.h"
@@ -28,9 +29,9 @@ using std::wstring;
 // 需與 src/main.cpp 一致
 static const wchar_t* const kClass = L"OfficeCalendar_Main";
 static const int ID_TAB = 100, ID_YEAR = 110, ID_IMPORT = 111, ID_PV_PREV = 160, ID_PV_NEXT = 161, ID_PV_VIEW = 162, ID_PV_MODE = 163;
-static const int ID_OUTDIR = 112, ID_EXP_HTML = 114, ID_EXP_PDF = 115;
+static const int ID_OUTDIR = 112, ID_EXP_HTML = 114, ID_EXP_PDF = 115, ID_PREVIEW = 116, ID_TOTALS = 118, ID_EXP_PNG = 119, ID_EXP_YEAR = 120;
 static const int ID_WM_IMPORT = 170, ID_WM_REMOVE = 171, ID_WM_NAME = 172, ID_WM_OPACITY = 173, ID_WM_FIT = 174, ID_DATAPATH = 175;
-static const int kTabCalendar = 0, kTabPreview = 1;
+static const int kTabImport = 0, kTabPreview = 1, kTabExport = 2;
 
 static int g_fail = 0, g_pass = 0;
 static void Check(bool ok, const char* what) {
@@ -278,10 +279,171 @@ static void WaitIdle(HWND w) {
     for (int i = 0; i < 600 && !IsWindowEnabled(GetDlgItem(w, ID_WM_IMPORT)); i++) Sleep(200);
 }
 
+static void Tab(HWND w, int index) { SendMessageW(GetDlgItem(w, ID_TAB), TCM_SETCURFOCUS, static_cast<WPARAM>(index), 0); }
+
+// 目前頁籤下，ids 中的控制項是否全部可見（visible 為 false 時為全部隱藏）
+static bool Shown(HWND w, std::initializer_list<int> ids, bool visible) {
+    for (int id : ids)
+        if ((IsWindowVisible(GetDlgItem(w, id)) != 0) != visible) { printf("  control %d\n", id); return false; }
+    return true;
+}
+
+static std::vector<wstring> Files(const wstring& dir) {
+    std::vector<wstring> names;
+    WIN32_FIND_DATAW fd;
+    HANDLE f = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    if (f != INVALID_HANDLE_VALUE) {
+        do { if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) names.push_back(fd.cFileName); } while (FindNextFileW(f, &fd));
+        FindClose(f);
+    }
+    return names;
+}
+
+// PNG 簽章與 A4 橫向 200 dpi 尺寸（寬 2339，高約 1654）
+static bool IsA4Png(const std::string& s) {
+    if (s.size() < 24 || s.compare(0, 8, "\x89PNG\r\n\x1a\n", 8) != 0) return false;
+    const auto be = [&s](size_t at) {
+        unsigned v = 0;
+        for (size_t i = at; i < at + 4; i++) v = v << 8 | static_cast<unsigned char>(s[i]);
+        return v;
+    };
+    printf("  png %u x %u, %zu bytes\n", be(16), be(20), s.size());
+    return be(16) >= 2337 && be(16) <= 2341 && be(20) >= 1650 && be(20) <= 1658;
+}
+
 static void Close(HWND w) { PostMessageW(w, WM_CLOSE, 0, 0); }
+
+// 擷取視窗中由 at（螢幕座標）往下的一排像素
+static std::vector<COLORREF> Sample(HWND w, POINT at) {
+    Sleep(400);
+    RECT r;
+    GetWindowRect(w, &r);
+    HDC screen = GetDC(nullptr), dc = CreateCompatibleDC(screen);
+    HBITMAP bm = CreateCompatibleBitmap(screen, r.right - r.left, r.bottom - r.top);
+    HGDIOBJ old = SelectObject(dc, bm);
+    std::vector<COLORREF> pixels;
+    if (PrintWindow(w, dc, 2 /* PW_RENDERFULLCONTENT */))
+        for (int i = 0; i < 10; i++) pixels.push_back(GetPixel(dc, at.x - r.left, at.y - r.top + i));
+    SelectObject(dc, old);
+    DeleteObject(bm);
+    DeleteDC(dc);
+    ReleaseDC(nullptr, screen);
+    return pixels;
+}
+
+static bool AllDiffer(const std::vector<COLORREF> (&s)[4]) {
+    for (int i = 0; i < 4; i++)
+        for (int j = i + 1; j < 4; j++)
+            if (s[i].empty() || s[i] == s[j]) { printf("  states %d and %d look the same\n", i, j); return false; }
+    return true;
+}
+
+static void Hover(int x, int y) {
+    SetCursorPos(x - 1, y);
+    Sleep(100);
+    SetCursorPos(x, y);
+}
+
+// 按鈕、下拉選單與頁籤的一般／懸停／按下／停用外觀；結束後還原游標與頁籤
+static void TestStates(const Proc& p, HWND w, const wstring& build) {
+    POINT cursor = {};
+    GetCursorPos(&cursor);
+    SetWindowPos(w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+    SetForegroundWindow(w);
+    const int dpi = static_cast<int>(GetDpiForWindow(w));
+    const auto s = [dpi](int v) { return MulDiv(v, dpi, 96); };
+    RECT wr;
+    GetWindowRect(w, &wr);
+    const auto away = [&wr]() { Hover(wr.right - 40, wr.bottom - 60); };
+
+    for (int kind = 0; kind < 3; kind++) {
+        const char* const what[3] = { "button: four states look different", "combo: four states look different", "tab: four states look different" };
+        const wchar_t* const file[3] = { L"button", L"combo", L"tab" };
+        const HWND c = GetDlgItem(w, kind == 0 ? ID_IMPORT : kind == 1 ? ID_YEAR : ID_TAB);
+        RECT r;
+        GetWindowRect(c, &r);
+        const POINT at = { r.left + (kind == 2 ? s(120) * kTabExport + s(16) : s(12)), r.top + (kind == 2 ? s(4) : 0) };
+        const POINT mouse = { at.x, at.y + s(12) };
+        POINT client = mouse;
+        ScreenToClient(c, &client);
+        const wstring name = build + L"\\shot_state_" + file[kind];
+        std::vector<COLORREF> px[4];
+        away();
+        px[0] = Sample(w, at);
+        // 使用者同時移動滑鼠時取不到懸停外觀，重試到外觀改變（最多約 15 秒）
+        for (int i = 0; i < 30; i++) {
+            Hover(mouse.x, mouse.y);
+            px[1] = Sample(w, at);
+            if (px[1] != px[0]) break;
+            away();
+        }
+        Shot(w, name + L"_hover.png");
+        if (kind == 0) SendMessageW(c, BM_SETSTATE, TRUE, 0);
+        else if (kind == 1) SendMessageW(c, CB_SHOWDROPDOWN, TRUE, 0);
+        else PostMessageW(c, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(client.x, client.y));
+        px[2] = Sample(w, at);
+        Shot(w, name + L"_pressed.png");
+        if (kind == 0) SendMessageW(c, BM_SETSTATE, FALSE, 0);
+        else if (kind == 1) {
+            HWND list = FindTop(p.pid, L"ComboLBox", 5000);
+            Check(list && Shot(list, build + L"\\shot_dropdown.png"), "PrintWindow dropdown list");
+            SendMessageW(c, CB_SHOWDROPDOWN, FALSE, 0);
+        } else {
+            PostMessageW(c, WM_LBUTTONUP, 0, MAKELPARAM(client.x, client.y));
+            Sleep(200);
+            Tab(w, kTabImport);
+        }
+        away();
+        EnableWindow(c, FALSE);
+        px[3] = Sample(w, at);
+        Shot(w, name + L"_disabled.png");
+        EnableWindow(c, TRUE);
+        Check(AllDiffer(px), what[kind]);
+    }
+    SetWindowPos(w, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+    SetCursorPos(cursor.x, cursor.y);
+}
+
+static void ShotPages(HWND w, const wstring& build, const wstring& suffix) {
+    const wchar_t* const name[3] = { L"import", L"preview", L"export" };
+    for (int i = 0; i < 3; i++) {
+        Tab(w, i);
+        Check(Shot(w, build + L"\\shot_" + name[i] + suffix + L".png"), "PrintWindow page at another size");
+    }
+    Tab(w, kTabImport);
+}
+
+// 縮小視窗與改用 144 DPI（150%）時的版面
+static void TestSizes(HWND w, const wstring& build) {
+    RECT before;
+    GetWindowRect(w, &before);
+    const int width = before.right - before.left, height = before.bottom - before.top;
+    SetWindowPos(w, nullptr, 0, 0, 800, 600, SWP_NOMOVE | SWP_NOZORDER);
+    ShotPages(w, build, L"_800x600");
+    SetWindowPos(w, nullptr, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER);
+
+    const UINT dpi = GetDpiForWindow(w);
+    RECT work = {};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    RECT suggested = { work.left, work.top, work.left + std::min<LONG>(1590, work.right - work.left), work.top + std::min<LONG>(1350, work.bottom - work.top) };
+    DWORD_PTR result = 0;
+    Check(SendMessageTimeoutW(w, WM_DPICHANGED, MAKEWPARAM(144, 144), reinterpret_cast<LPARAM>(&suggested), SMTO_ABORTIFHUNG, 10000, &result) != 0,
+          "WM_DPICHANGED 144 delivered");
+    RECT button = {}, now = {};
+    GetWindowRect(GetDlgItem(w, ID_IMPORT), &button);
+    GetWindowRect(w, &now);
+    Check(EqualRect(&now, &suggested) && button.right - button.left == 180 && button.bottom - button.top == 54, "144 DPI: window and controls rescaled");
+    ShotPages(w, build, L"_dpi144");
+    RECT restore = before;
+    SendMessageTimeoutW(w, WM_DPICHANGED, MAKEWPARAM(dpi, dpi), reinterpret_cast<LPARAM>(&restore), SMTO_ABORTIFHUNG, 10000, &result);
+    GetWindowRect(GetDlgItem(w, ID_IMPORT), &button);
+    Check(button.right - button.left == MulDiv(120, static_cast<int>(dpi), 96), "DPI restored");
+}
 
 int wmain(int argc, wchar_t** argv) {
     SetConsoleOutputCP(CP_UTF8);
+    // 與主程式一致，座標以實際像素表示
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     if (argc != 4) { printf("usage: gui_test <exe> <buildDir> <csv>\n"); return 2; }
     const wstring built = argv[1];
     wstring build = argv[2], csv = argv[3];
@@ -345,11 +507,13 @@ int wmain(int argc, wchar_t** argv) {
         for (int i = 0; w && !IsWindowVisible(w) && i < 50; i++) Sleep(100);   // 視窗可能仍在 WM_CREATE
         Check(w && IsWindowVisible(w), "main window shown");
         if (w) {
+            Check(AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(w), DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) != 0, "window is per-monitor DPI aware (v2)");
+            printf("  dpi = %u\n", GetDpiForWindow(w));
             OpenFile(p, w, ID_IMPORT, csv);
             Sleep(1500);
             Check(ReadAll(xml).find("<calendar year=\"2027\">") != std::string::npos, "CSV imported into XML");
             Check(CtlText(w, ID_DATAPATH).find(xml) != wstring::npos, "data file path shown");
-            Check(SendMessageW(GetDlgItem(w, ID_TAB), TCM_GETCURSEL, 0, 0) == kTabCalendar, "calendar tab is first and selected on start");
+            Check(SendMessageW(GetDlgItem(w, ID_TAB), TCM_GETCURSEL, 0, 0) == kTabImport, "import tab is first and selected on start");
             Check(WaitView(w, L"行事曆預覽 2027 上半年", 60000), "preview rendered in the window after import");
             SendMessageW(GetDlgItem(w, ID_TAB), TCM_SETCURFOCUS, kTabPreview, 0);
             Check(Shot(w, build + L"\\shot_preview1.png"), "PrintWindow preview tab (first half)");
@@ -385,12 +549,35 @@ int wmain(int argc, wchar_t** argv) {
             Check(ReadAll(xml).find("previewMonths=\"12\"") != std::string::npos, "view choice saved in XML");
             Select(w, ID_PV_MODE, 2);
             Check(WaitView(w, L"上半年", 90000), "back to 6-month layout");
-            SendMessageW(GetDlgItem(w, ID_TAB), TCM_SETCURFOCUS, kTabCalendar, 0);
-            Check(Shot(w, build + L"\\shot_main.png"), "PrintWindow calendar tab");
-            Check(SendMessageW(GetDlgItem(w, ID_TAB), TCM_GETITEMCOUNT, 0, 0) == 2, "only calendar and preview tabs");
+            Check(SendMessageW(GetDlgItem(w, ID_TAB), TCM_GETITEMCOUNT, 0, 0) == 3, "three tabs: import, preview, export");
+            const std::initializer_list<int> importIds = { ID_YEAR, ID_IMPORT, ID_TOTALS, ID_WM_IMPORT, ID_WM_REMOVE, ID_WM_NAME, ID_WM_OPACITY, ID_WM_FIT, ID_DATAPATH };
+            const std::initializer_list<int> exportIds = { ID_EXP_YEAR, ID_OUTDIR, ID_EXP_PNG, ID_EXP_HTML, ID_EXP_PDF, ID_PREVIEW };
+            const std::initializer_list<int> viewIds = { ID_PV_MODE, ID_PV_PREV, ID_PV_NEXT, ID_PV_VIEW };
+            Tab(w, kTabImport);
+            Check(Shown(w, importIds, true) && Shown(w, exportIds, false) && Shown(w, viewIds, false), "import tab shows only import controls");
+            Check(Shot(w, build + L"\\shot_import.png"), "PrintWindow import tab");
+            TestStates(p, w, build);
+            TestSizes(w, build);
+            Tab(w, kTabExport);
+            Check(Shown(w, exportIds, true) && Shown(w, importIds, false) && Shown(w, viewIds, false), "export tab shows only export controls");
+            Check(CtlText(w, ID_EXP_YEAR).find(L"116 年（2027）") != wstring::npos, "export tab shows selected year");
+            Check(Shot(w, build + L"\\shot_export.png"), "PrintWindow export tab");
+            Tab(w, kTabPreview);
+            Check(Shown(w, viewIds, true) && Shown(w, importIds, false) && Shown(w, exportIds, false), "preview tab shows only preview controls");
+
+            // 無底圖的 PNG 匯出：只產生兩個檔案
+            Tab(w, kTabExport);
+            const wstring pngOut = root + L"\\png";
+            SendMessageW(GetDlgItem(w, ID_OUTDIR), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(pngOut.c_str()));
+            PostMessageW(w, WM_COMMAND, ID_EXP_PNG, 0);
+            WaitIdle(w);
+            const std::string plain1 = ReadAll(pngOut + L"\\116年行事曆_1.png"), plain2 = ReadAll(pngOut + L"\\116年行事曆_2.png");
+            Check(IsA4Png(plain1) && IsA4Png(plain2), "export PNG button creates two A4 200-dpi PNGs");
+            Check(plain1 != plain2, "PNG pages differ");
+            Check(Files(pngOut).size() == 2, "PNG export leaves only the two files");
 
             // 底圖：壞檔拒絕、匯入、調整、預覽、匯出
-            SendMessageW(GetDlgItem(w, ID_TAB), TCM_SETCURFOCUS, kTabCalendar, 0);
+            Tab(w, kTabImport);
             const wstring image = root + L"\\wm.png";
             Check(MakeImage(image), "test image created");
             OpenFile(p, w, ID_WM_IMPORT, csv);
@@ -407,20 +594,29 @@ int wmain(int argc, wchar_t** argv) {
             Check(CtlText(w, ID_WM_NAME) == L"wm.png", "watermark file name shown");
             SendMessageW(GetDlgItem(w, ID_WM_OPACITY), CB_SETCURSEL, 5, 0);   // 30%
             SendMessageW(w, WM_COMMAND, MAKEWPARAM(ID_WM_OPACITY, CBN_SELCHANGE), reinterpret_cast<LPARAM>(GetDlgItem(w, ID_WM_OPACITY)));
-            SendMessageW(GetDlgItem(w, ID_WM_FIT), CB_SETCURSEL, 1, 0);      // 置中
+            Check(CtlText(w, ID_WM_FIT) == L"置中", "fit mode defaults to contain");
+            SendMessageW(GetDlgItem(w, ID_WM_FIT), CB_SETCURSEL, 1, 0);      // 拉伸填滿
             SendMessageW(w, WM_COMMAND, MAKEWPARAM(ID_WM_FIT, CBN_SELCHANGE), reinterpret_cast<LPARAM>(GetDlgItem(w, ID_WM_FIT)));
-            Check(Shot(w, build + L"\\shot_wm_settings.png"), "PrintWindow calendar tab with watermark");
+            Check(Shot(w, build + L"\\shot_wm_settings.png"), "PrintWindow import tab with watermark");
             const wstring wmOut = root + L"\\wmout";
             SendMessageW(GetDlgItem(w, ID_OUTDIR), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(wmOut.c_str()));
             PostMessageW(w, WM_COMMAND, ID_EXP_HTML, 0);
             WaitIdle(w);
             std::string html = ReadAll(wmOut + L"\\116年行事曆.html");
             Check(html.find("data:image/png;base64,") != std::string::npos && html.find("opacity: 0.30;") != std::string::npos
-                  && html.find("center / contain") != std::string::npos, "export HTML button embeds watermark settings");
+                  && html.find("center / 100% 100%") != std::string::npos, "export HTML button embeds watermark settings");
             PostMessageW(w, WM_COMMAND, ID_EXP_PDF, 0);
             WaitIdle(w);
             Check(ReadAll(wmOut + L"\\116年行事曆.pdf").compare(0, 5, "%PDF-") == 0, "export PDF button creates PDF");
-            SendMessageW(GetDlgItem(w, ID_TAB), TCM_SETCURFOCUS, kTabPreview, 0);
+            const wstring pngWm = root + L"\\pngwm";
+            Tab(w, kTabExport);
+            SendMessageW(GetDlgItem(w, ID_OUTDIR), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(pngWm.c_str()));
+            PostMessageW(w, WM_COMMAND, ID_EXP_PNG, 0);
+            WaitIdle(w);
+            const std::string marked1 = ReadAll(pngWm + L"\\116年行事曆_1.png"), marked2 = ReadAll(pngWm + L"\\116年行事曆_2.png");
+            Check(IsA4Png(marked1) && IsA4Png(marked2) && marked1 != marked2 && Files(pngWm).size() == 2, "PNG export with watermark creates two files");
+            Check(marked1 != ReadAll(root + L"\\png\\116年行事曆_1.png") && marked2 != ReadAll(root + L"\\png\\116年行事曆_2.png"), "watermark changes both PNG pages");
+            Tab(w, kTabPreview);
             Check(WaitView(w, L"行事曆預覽 2027", 90000), "preview refreshed with watermark");
             Check(Shot(w, build + L"\\shot_wm_preview.png"), "PrintWindow preview with watermark");
             Select(w, ID_PV_MODE, 3);
@@ -449,7 +645,35 @@ int wmain(int argc, wchar_t** argv) {
             Check(WaitView(w, L"行事曆預覽 2027", 60000), "preview rendered on startup");
             Check(CtlText(w, ID_PV_MODE) == L"3 個月" && ViewText(w).find(L"第 1 季") != wstring::npos, "view choice persists after restart");
             Select(w, ID_PV_MODE, 2);
-            Check(CtlText(w, ID_WM_NAME) == L"wm.png" && CtlText(w, ID_WM_OPACITY) == L"30%" && CtlText(w, ID_WM_FIT) == L"置中", "watermark settings persist after restart");
+            Check(CtlText(w, ID_WM_NAME) == L"wm.png" && CtlText(w, ID_WM_OPACITY) == L"30%" && CtlText(w, ID_WM_FIT) == L"拉伸填滿", "watermark settings persist after restart");
+
+            // 重複執行：提醒、喚醒原視窗、不碰資料檔；命令列匯出不受影響
+            {
+                const auto stamp = [&xml]() {
+                    WIN32_FILE_ATTRIBUTE_DATA info = {};
+                    GetFileAttributesExW(xml.c_str(), GetFileExInfoStandard, &info);
+                    return static_cast<unsigned long long>(info.ftLastWriteTime.dwHighDateTime) << 32 | info.ftLastWriteTime.dwLowDateTime;
+                };
+                WaitView(w, L"行事曆預覽 2027", 90000);
+                Sleep(500);
+                const unsigned long long before = stamp();
+                const std::string content = ReadAll(xml);
+                ShowWindow(w, SW_MINIMIZE);
+                Proc second = Launch(L"");
+                HWND box = FindTop(second.pid, L"#32770", 15000);
+                Check(box && AllText(box).find(L"已在執行中") != wstring::npos, "second launch shows already-running reminder");
+                Check(IsIconic(w) != 0, "existing window waits for OK");
+                if (box) { PostMessageW(box, WM_COMMAND, IDOK, 0); PostMessageW(box, WM_COMMAND, IDCANCEL, 0); }
+                DWORD code = 99;
+                Check(Exited(second, 15000) && GetExitCodeProcess(second.h, &code) && code == 0, "second instance exits after OK");
+                for (int i = 0; IsIconic(w) && i < 50; i++) Sleep(100);
+                Check(!IsIconic(w) && IsWindowVisible(w), "existing window restored");
+                Check(stamp() == before && ReadAll(xml) == content, "second launch does not touch XML");
+                const wstring cli = root + L"\\cli_running";
+                Proc command = Launch(L"--export \"" + csv + L"\" \"" + cli + L"\"");
+                code = 99;
+                Check(Exited(command, 180000) && GetExitCodeProcess(command.h, &code) && code == 0, "command-line export works while the window is open");
+            }
             Close(w);
         } else Check(false, "main window on restart");
         Check(Exited(p, 60000), "second run exits");
@@ -475,6 +699,20 @@ int wmain(int argc, wchar_t** argv) {
             Close(w);
         } else Check(false, "main window for removal");
         Check(Exited(p, 90000), "process exits after removal");
+    }
+
+    // 命令列匯出
+    {
+        const wstring cli = root + L"\\cli", noEdge = root + L"\\cli_noedge";
+        Proc p = Launch(L"--export \"" + csv + L"\" \"" + cli + L"\"");
+        DWORD code = 99;
+        Check(Exited(p, 180000) && GetExitCodeProcess(p.h, &code) && code == 0, "command-line export exits 0");
+        Check(Files(cli).size() == 4 && ReadAll(cli + L"\\116年行事曆.pdf").compare(0, 5, "%PDF-") == 0 && Exists(cli + L"\\116年行事曆.html")
+              && IsA4Png(ReadAll(cli + L"\\116年行事曆_1.png")) && IsA4Png(ReadAll(cli + L"\\116年行事曆_2.png")), "command line writes HTML, PDF and two PNGs");
+        p = Launch(L"--edge C:\\no-such-folder\\msedge.exe --export \"" + csv + L"\" \"" + noEdge + L"\"");
+        code = 99;
+        Check(Exited(p, 60000) && GetExitCodeProcess(p.h, &code) && code == 3, "command line without Edge exits 3");
+        Check(Files(noEdge).size() == 1 && Exists(noEdge + L"\\116年行事曆.html"), "command line without Edge writes HTML only");
     }
 
     // 缺少 Edge 的提示

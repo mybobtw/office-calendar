@@ -1,4 +1,4 @@
-// 檔案寫入、CSV 保存、尋找 Edge、匯出 HTML／PDF
+// 檔案寫入、CSV 保存、尋找 Edge、匯出 HTML／PDF／PNG
 #pragma once
 #include <string>
 #include <vector>
@@ -6,7 +6,7 @@
 
 namespace oc {
 
-enum ExportCode { kExportOk = 0, kExportBadCsv = 2, kExportPdfFail = 3, kExportHtmlFail = 4 };
+enum ExportCode { kExportOk = 0, kExportBadCsv = 2, kExportPdfFail = 3, kExportHtmlFail = 4, kExportPngFail = 5 };
 
 std::wstring Win32Message(unsigned long code);
 bool FileExists(const std::wstring& path);
@@ -19,8 +19,9 @@ bool LoadCalendar(const std::wstring& csvPath, Calendar& cal, std::wstring& err)
 std::wstring FindEdge(const std::wstring& overridePath);  // 找不到回傳空字串
 bool ExportPdf(const std::wstring& edge, const std::string& html, const std::wstring& pdfPath, std::wstring& err);
 
-// 將行事曆匯出到 outDir，回傳 ExportCode；message 為結果說明
-int ExportAll(const Calendar& cal, const std::wstring& outDir, bool html, bool pdf,
+// 將行事曆匯出到 outDir，回傳 ExportCode；message 為結果說明。
+// PNG 為兩個檔案（_1、_2）；PDF 失敗或找不到 Edge 回傳 kExportPdfFail，只有 PNG 失敗回傳 kExportPngFail。
+int ExportAll(const Calendar& cal, const std::wstring& outDir, bool html, bool pdf, bool png,
               const std::wstring& edgeOverride, std::wstring& message, const Watermark* wm = nullptr);
 
 }  // namespace oc

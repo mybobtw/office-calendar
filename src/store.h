@@ -12,7 +12,7 @@ struct Settings {
     int year = 0;
     std::wstring wmName;          // 底圖原始檔名；空字串表示未設定
     int wmOpacity = kOpacityDefault;
-    bool wmCover = true;
+    bool wmStretch = false;
     int previewMonths = 6;        // 預覽一頁的月數：1、3、6、12
 };
 
