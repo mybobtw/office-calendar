@@ -19,11 +19,15 @@ struct WmImage {
 };
 
 struct Watermark {
-    std::vector<WmImage> images;  // 依月份順序；只有一張時套用全部月份
+    std::vector<WmImage> images;  // 依月份順序；第 m 個月用第 (m-1) % 張數 張，重覆填滿 12 個月
     int opacity = kOpacityDefault;
     bool stretch = false;         // false 置中（維持比例）、true 拉伸填滿；兩者都完整顯示整張圖
 };
 
+// 可匯入的張數：12 的因數，或 0（不加底圖）
+inline bool AllowedCount(size_t n) { return n == 0 || (n <= kMaxImages && kMaxImages % n == 0); }
+// 第 index 張（0 起）在共 count 張時涵蓋的月份，例如「奇數月」「1、5、9 月」
+std::wstring MonthsLabel(size_t index, size_t count);
 // 讀取並實際解碼圖檔（PNG/JPEG/BMP/GIF，系統有解碼器時含 WEBP）；失敗時 out 不變
 bool LoadImageFile(const std::wstring& path, WmImage& out, std::wstring& err);
 // 驗證 image.bytes 並填入 image.mime

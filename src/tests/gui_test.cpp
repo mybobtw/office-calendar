@@ -1,6 +1,7 @@
 // GUI 整合測試：實際啟動 EXE 操作介面。
 // 用法：gui_test <exe 完整路徑> <build 資料夾完整路徑> <2027.csv 完整路徑>
 // APPDATA 會指向 build 下的測試資料夾。
+#include <array>
 #include <windows.h>
 #include <commctrl.h>
 #include <objidl.h>
@@ -668,7 +669,7 @@ static void TestDrag(const Proc& p, HWND w, const wstring& build, const wstring&
     const std::initializer_list<const char*> start = { "m1.png", "m2.png", "m10.png" };
     DragRow(w, 0, ListPoint(w, 2, 80));
     Check(XmlOrder(xml, { "m2.png", "m10.png", "m1.png" }) && ListSel(w) == 2
-          && Rows(w) == std::vector<wstring>{ L"1 月　m2.png", L"2 月　m10.png", L"3 月　m1.png" }, "drag first row to the end: months follow, stays selected");
+          && Rows(w) == std::vector<wstring>{ L"1、4、7、10 月　m2.png", L"2、5、8、11 月　m10.png", L"3、6、9、12 月　m1.png" }, "drag first row to the end: months follow, stays selected");
     DragRow(w, 2, ListPoint(w, 0, 20));
     Check(XmlOrder(xml, start) && ListSel(w) == 0, "drag last row to the top");
 
@@ -761,11 +762,14 @@ static std::string Base64(const std::string& data) {
     }
     return out;
 }
+// 匯出的 HTML（6 個月一頁）中第 m 個月用 files 的第 (m-1) % n 張
 static bool HtmlOrder(const std::string& html, const std::vector<wstring>& files) {
-    for (size_t i = 0; i < files.size(); i++) {
-        const std::string rule = "article:nth-of-type(" + std::to_string(i / 6 + 1) + ") section:nth-of-type(" + std::to_string(i % 6 + 1)
-                                 + ") .grid:not(.wk)::before { background-image: url(\"data:image/png;base64," + Base64(ReadAll(files[i])) + "\"); }";
-        if (html.find(rule) == std::string::npos) return false;
+    for (size_t m = 0; m < 12; m++) {
+        const std::string selector = "article:nth-of-type(" + std::to_string(m / 6 + 1) + ") section:nth-of-type(" + std::to_string(m % 6 + 1)
+                                     + ") .grid:not(.wk)::before";
+        const size_t at = html.find(selector), data = at == std::string::npos ? at : html.find("base64,", at);
+        const std::string expected = "base64," + Base64(ReadAll(files[m % files.size()])) + "\"";
+        if (data == std::string::npos || html.compare(data, expected.size(), expected) != 0) return false;
     }
     return true;
 }
@@ -813,10 +817,8 @@ static bool MakeNoise(const wstring& path, int side, unsigned seed) {
     return SaveBitmapPng(bmp, path);
 }
 
-struct Spot { int count = 0, left = 1 << 30, top = 1 << 30, right = 0, bottom = 0; };
-
-// 擷取預覽區，找出各月底圖顏色（不透明度 60% 疊在白底上）的像素範圍
-static bool Colours(HWND w, Spot (&spot)[12], int& width, int& height) {
+// 擷取預覽區，標出每個像素是哪一張底圖的顏色（不透明度 60% 疊在白底上）；-1 表示都不是
+static bool Colours(HWND w, std::vector<int>& solidHit, int& width, int& height) {
     Sleep(500);
     RECT wr, view;
     GetWindowRect(w, &wr);
@@ -839,7 +841,7 @@ static bool Colours(HWND w, Spot (&spot)[12], int& width, int& height) {
         ok = PrintWindow(w, dc, 2 /* PW_RENDERFULLCONTENT */) != 0;
         GdiFlush();
         const DWORD* px = static_cast<const DWORD*>(bits);
-        for (Spot& s : spot) s = Spot();
+        solidHit.assign(static_cast<size_t>(width) * height, -1);
         std::vector<int> hit(static_cast<size_t>(width) * height, -1);
         for (int y = 0; ok && y < height; y++)
             for (int x = 0; x < width; x++) {
@@ -860,13 +862,7 @@ static bool Colours(HWND w, Spot (&spot)[12], int& width, int& height) {
                 bool solid = i >= 0;
                 for (int dy = -1; solid && dy <= 1; dy++)
                     for (int dx = -1; solid && dx <= 1; dx++) solid = hit[static_cast<size_t>(y + dy) * width + (x + dx)] == i;
-                if (!solid) continue;
-                Spot& s = spot[i];
-                s.count++;
-                s.left = std::min(s.left, x);
-                s.top = std::min(s.top, y);
-                s.right = std::max(s.right, x);
-                s.bottom = std::max(s.bottom, y);
+                if (solid) solidHit[static_cast<size_t>(y) * width + x] = i;
             }
         SelectObject(dc, old);
         DeleteObject(bm);
@@ -876,26 +872,41 @@ static bool Colours(HWND w, Spot (&spot)[12], int& width, int& height) {
     return ok;
 }
 
-// 一頁 per 個月、第一個月為 first（0 起）：有圖的月份（共 images 張）各在自己的格子出現自己的顏色，其他顏色不出現
+// 一頁 per 個月、第一個月為 first（0 起）：第 m 個月的格子只出現第 m % images 張圖的顏色
 static bool MonthColours(HWND w, int per, int first, int images) {
-    Spot spot[12];
+    std::vector<int> hit;
     int width = 0, height = 0;
-    if (!Colours(w, spot, width, height)) return false;
+    if (!Colours(w, hit, width, height)) return false;
     const int cols = per == 1 ? 1 : per == 12 ? 4 : 3, rows = per == 12 ? 3 : per == 6 ? 2 : 1;
+    // 全部色塊的外框依版面均分成各月的區域（各月格線等大等距，不會跨區）
+    RECT box = { width, height, 0, 0 };
+    for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
+            if (hit[static_cast<size_t>(y) * width + x] >= 0) {
+                box.left = std::min<LONG>(box.left, x);
+                box.top = std::min<LONG>(box.top, y);
+                box.right = std::max<LONG>(box.right, x + 1);
+                box.bottom = std::max<LONG>(box.bottom, y + 1);
+            }
+    if (box.right <= box.left) return false;
+    std::vector<std::array<int, 12>> counts(static_cast<size_t>(per), std::array<int, 12>{});
+    for (int y = box.top; y < box.bottom; y++)
+        for (int x = box.left; x < box.right; x++) {
+            const int i = hit[static_cast<size_t>(y) * width + x];
+            if (i < 0) continue;
+            const int col = (x - box.left) * cols / (box.right - box.left), row = (y - box.top) * rows / (box.bottom - box.top);
+            counts[static_cast<size_t>(row * cols + col)][static_cast<size_t>(i)]++;
+        }
     const int kEnough = 30;
     bool ok = true;
-    for (int i = 0; i < 12; i++) {
-        const bool expected = i >= first && i < first + per && i < images;
-        const Spot& s = spot[i];
-        if ((s.count >= kEnough) != expected) { printf("  month %d: %d pixels, expected %s\n", i + 1, s.count, expected ? "some" : "none"); ok = false; }
-        else if (expected && (s.right - s.left >= width / cols || s.bottom - s.top >= height / rows)) { printf("  month %d colour is not confined to one month\n", i + 1); ok = false; }
-    }
-    // 版面順序：由左而右、由上而下
-    for (int i = first; ok && i < first + per && i < images; i++) {
-        const int at = i - first;
-        if (at % cols && spot[i].left <= spot[i - 1].right) { printf("  month %d not right of previous\n", i + 1); ok = false; }
-        if (at >= cols && spot[i].top <= spot[i - cols].bottom) { printf("  month %d not below the month above\n", i + 1); ok = false; }
-    }
+    for (int at = 0; at < per; at++)
+        for (int i = 0; i < 12; i++) {
+            const bool expected = i == (first + at) % images;
+            if ((counts[static_cast<size_t>(at)][static_cast<size_t>(i)] >= kEnough) != expected) {
+                printf("  month %d, image %d: %d pixels, expected %s\n", first + at + 1, i + 1, counts[static_cast<size_t>(at)][static_cast<size_t>(i)], expected ? "some" : "none");
+                ok = false;
+            }
+        }
     return ok;
 }
 
@@ -959,12 +970,12 @@ static bool AreaClean(HWND w) {
     return ok;
 }
 
-// 縮圖隨視窗大小縮放並重新排列；1、5、12 張各取最小與最大化畫面
+// 縮圖隨視窗大小縮放並重新排列；1、4、12 張各取最小與最大化畫面
 static void TestReflow(const Proc& p, HWND w, const wstring& build, const wstring& dir) {
     RECT before;
     GetWindowRect(w, &before);
     Tab(w, kTabImport);
-    for (const int n : { 1, 5, 12 }) {
+    for (const int n : { 1, 4, 12 }) {
         Command(w, ID_WM_CLEAR);
         std::wstring files;
         for (int i = 0; i < n; i++) files += L"\"" + dir + L"\\" + std::to_wstring(i + 1) + L".png\" ";
@@ -980,7 +991,7 @@ static void TestReflow(const Proc& p, HWND w, const wstring& build, const wstrin
         Check(atMax.tile > atMin.tile && atMax.tall > atMin.tall, "tiles grow when the window is maximized");
         Check(atMax.inside && atMax.centred && atMin.centred, "maximized: every tile visible in a centred grid");
         Check(cleanMin && AreaClean(w), "watermark area has no overlap or clipping");
-        if (n == 5) ShotPages(w, build, L"_max");   // 其他頁籤的最大化畫面
+        if (n == 4) ShotPages(w, build, L"_max");   // 其他頁籤的最大化畫面
         if (n == 12) {
             Check(atMin.cols == 6 && !atMin.inside && atMax.cols >= 4 && atMax.tall >= 2 * atMin.tall, "12 images: columns reflow and scroll at minimum size");
             Resize(w, 700, 1000);
@@ -1008,7 +1019,57 @@ static void TestReflow(const Proc& p, HWND w, const wstring& build, const wstrin
     Resize(w, before.right - before.left, before.bottom - before.top);
 }
 
-// 12 張純色圖檔：匯入後在四種版面逐月檢查；只匯入 3 張時 4–12 月沒有底圖
+// 張數限制與月份標示（只送訊息，不依賴滑鼠）
+static void TestCounts(const Proc& p, HWND w, const wstring& build, const wstring& dir) {
+    Tab(w, kTabImport);
+    Command(w, ID_WM_CLEAR);
+    const auto import = [&](int from, int n) {
+        std::wstring files;
+        for (int i = from; i < from + n; i++) files += L"\"" + dir + L"\\" + std::to_wstring(i) + L".png\" ";
+        const size_t want = Rows(w).size() + static_cast<size_t>(n);
+        OpenFile(p, w, ID_WM_IMPORT, files);
+        for (int i = 0; i < 25 && Rows(w).size() != want; i++) Sleep(200);
+    };
+    const auto rejected = [&](int n, const wchar_t* counts) {
+        const std::vector<wstring> before = Rows(w);
+        std::wstring files;
+        for (int i = 1; i <= n; i++) files += L"\"" + dir + L"\\" + std::to_wstring(i) + L".png\" ";
+        OpenFile(p, w, ID_WM_IMPORT, files);
+        Sleep(1000);
+        HWND box = FindTop(p.pid, L"#32770", 10000);
+        const bool told = box && AllText(box).find(counts) != wstring::npos && AllText(box).find(L"1、2、3、4、6 或 12") != wstring::npos;
+        if (box) { PostMessageW(box, WM_COMMAND, IDOK, 0); PostMessageW(box, WM_COMMAND, IDCANCEL, 0); }
+        Sleep(500);
+        return told && Rows(w) == before;
+    };
+    Check(rejected(5, L"目前 0 張，本次選取 5 張，合計 5 張"), "5 images rejected, nothing imported");
+    import(1, 2);
+    Check(Rows(w) == std::vector<wstring>{ L"奇數月　1.png", L"偶數月　2.png" }, "2 images: odd and even months");
+    Check(rejected(3, L"目前 2 張，本次選取 3 張，合計 5 張"), "2 + 3 rejected");
+    import(3, 2);
+    Check(Rows(w) == std::vector<wstring>{ L"1、5、9 月　1.png", L"2、6、10 月　2.png", L"3、7、11 月　3.png", L"4、8、12 月　4.png" }
+          && CtlText(w, ID_WM_NAME) == L"4 張，依序重覆填滿 12 個月", "2 + 2 accepted: 4 images");
+    Check(rejected(1, L"目前 4 張，本次選取 1 張，合計 5 張"), "4 + 1 rejected");
+    import(5, 2);
+    Check(Rows(w).size() == 6 && Rows(w)[0] == L"1、7 月　1.png" && Rows(w)[5] == L"6、12 月　6.png", "6 images: two months each");
+    Pick(w, 5);
+    Command(w, ID_WM_REMOVE);
+    Check(Rows(w).size() == 5 && Rows(w)[0] == L"1、6、11 月　1.png" && Rows(w)[1] == L"2、7、12 月　2.png" && Rows(w)[4] == L"5、10 月　5.png"
+          && CtlText(w, ID_WM_NAME) == L"注意：目前 5 張，請調整為 1、2、3、4、6、12 張", "removing to 5 is allowed with a warning");
+    Check(Shot(w, build + L"\\shot_counts5.png"), "PrintWindow warning for 5 images");
+    import(6, 1);
+    Check(Rows(w).size() == 6 && CtlText(w, ID_WM_NAME) == L"6 張，依序重覆填滿 12 個月", "adding one to 5 is accepted");
+    Command(w, ID_WM_CLEAR);
+    import(1, 3);
+    RECT before;
+    GetWindowRect(w, &before);
+    Resize(w, 400, 400);
+    Shot(w, build + L"\\shot_counts3_min.png");
+    Command(w, ID_WM_CLEAR);
+    Resize(w, before.right - before.left, before.bottom - before.top);
+}
+
+// 12 張純色圖檔：匯入後在四種版面逐月檢查；只匯入 3 張時依序重覆填滿 12 個月
 static void TestMonthColours(const wstring& root, const wstring& build, const wstring& csv) {
     const wstring dir = root + L"\\colour";
     CreateDirectoryW(dir.c_str(), nullptr);
@@ -1028,13 +1089,14 @@ static void TestMonthColours(const wstring& root, const wstring& build, const ws
     Select(w, ID_WM_OPACITY, 11);   // 60%
     Select(w, ID_WM_FIT, 1);
     TestReflow(p, w, build, dir);
+    TestCounts(p, w, build, dir);
     const int count[2] = { 3, 12 };
     for (int round = 0; round < 2; round++) {
         Command(w, ID_WM_CLEAR);
         Tab(w, kTabImport);
         OpenFile(p, w, ID_WM_IMPORT, round == 0 ? three : all);
         for (int i = 0; i < 100 && static_cast<int>(Rows(w).size()) != count[round]; i++) Sleep(200);
-        Check(static_cast<int>(Rows(w).size()) == count[round] && CtlText(w, ID_WM_NAME) == (round == 0 ? L"3 張，依序套用 1–3 月" : L"12 張，依序套用 1–12 月"),
+        Check(static_cast<int>(Rows(w).size()) == count[round] && CtlText(w, ID_WM_NAME) == (round == 0 ? L"3 張，依序重覆填滿 12 個月" : L"12 張，依序重覆填滿 12 個月"),
               "solid images imported");
         if (round == 1) {
             const std::vector<wstring> rows = Rows(w);
@@ -1052,7 +1114,7 @@ static void TestMonthColours(const wstring& root, const wstring& build, const ws
             OpenFile(p, w, ID_WM_IMPORT, dir + L"\\1.png");
             Sleep(1000);
             HWND box = FindTop(p.pid, L"#32770", 10000);
-            Check(box && AllText(box).find(L"底圖最多 12 張") != wstring::npos && AllText(box).find(L"1.png") != wstring::npos, "13th image rejected with file name");
+            Check(box && AllText(box).find(L"目前 12 張，本次選取 1 張，合計 13 張") != wstring::npos, "13th image rejected with counts");
             if (box) { PostMessageW(box, WM_COMMAND, IDOK, 0); PostMessageW(box, WM_COMMAND, IDCANCEL, 0); }
             Sleep(500);
             Check(Rows(w).size() == 12, "rejected import keeps 12");
@@ -1083,6 +1145,11 @@ static void TestMonthColours(const wstring& root, const wstring& build, const ws
     Proc bad = Launch(args);
     code = 99;
     Check(Exited(bad, 60000) && GetExitCodeProcess(bad.h, &code) && code == 2 && !Exists(many), "command line with 13 watermarks exits 2");
+    args = L"--export \"" + csv + L"\" \"" + many + L"\"";
+    for (int i = 0; i < 5; i++) args += L" --watermark \"" + dir + L"\\1.png\"";
+    Proc five = Launch(args);
+    code = 99;
+    Check(Exited(five, 60000) && GetExitCodeProcess(five.h, &code) && code == 2 && !Exists(many), "command line with 5 watermarks exits 2");
 }
 
 // 接近合計上限的 12 張大型雜訊圖：匯出必須成功且 PDF 含圖片
@@ -1508,7 +1575,7 @@ int wmain(int argc, wchar_t** argv) {
                 wstring text;
                 for (int id : noteIds) text += CtlText(w, id) + L"\n";
                 bool all = true;
-                for (const wchar_t* part : { L"WEBP 需系統解碼器", L"依檔案內容判斷", L"20 MB", L"5,000 萬", L"16,384", L"最多 12 張", L"60 MB", L"1.4:1", L"1400×1000",
+                for (const wchar_t* part : { L"WEBP 需系統解碼器", L"依檔案內容判斷", L"20 MB", L"5,000 萬", L"16,384", L"0、1、2、3、4、6 或 12", L"60 MB", L"1.4:1", L"1400×1000",
                                              L"透明背景", L"節日的紅色格", L"拉伸填滿", L"不裁切" })
                     all = all && text.find(part) != wstring::npos;
                 Check(all && NotesFit(w), "notes tab lists the image requirements");
@@ -1614,8 +1681,8 @@ int wmain(int argc, wchar_t** argv) {
                 Check(Rows(w).empty() && XmlOrder(xml, {}), "failed batch adds nothing");
                 OpenFile(p, w, ID_WM_IMPORT, L"\"" + m10 + L"\" \"" + m2 + L"\" \"" + m1 + L"\"");
                 for (int i = 0; i < 50 && Rows(w).size() != 3; i++) Sleep(200);
-                Check(Rows(w) == std::vector<wstring>{ L"1 月　m1.png", L"2 月　m2.png", L"3 月　m10.png" }, "multi-import sorted by file name");
-                Check(XmlOrder(xml, { "m1.png", "m2.png", "m10.png" }) && CtlText(w, ID_WM_NAME) == L"3 張，依序套用 1–3 月", "multi-import saved");
+                Check(Rows(w) == std::vector<wstring>{ L"1、4、7、10 月　m1.png", L"2、5、8、11 月　m2.png", L"3、6、9、12 月　m10.png" }, "multi-import sorted by file name");
+                Check(XmlOrder(xml, { "m1.png", "m2.png", "m10.png" }) && CtlText(w, ID_WM_NAME) == L"3 張，依序重覆填滿 12 個月", "multi-import saved");
                 Pick(w, 0);
                 Check(Buttons(w, false, true, true, true), "first row: cannot move up");
                 Pick(w, 2);
@@ -1625,7 +1692,7 @@ int wmain(int argc, wchar_t** argv) {
                       && Buttons(w, true, true, true, true), "move up keeps selection");
                 Command(w, ID_WM_DOWN);
                 Command(w, ID_WM_UP);
-                Check(Rows(w) == std::vector<wstring>{ L"1 月　m1.png", L"2 月　m10.png", L"3 月　m2.png" }, "move down and up");
+                Check(Rows(w) == std::vector<wstring>{ L"1、4、7、10 月　m1.png", L"2、5、8、11 月　m10.png", L"3、6、9、12 月　m2.png" }, "move down and up");
                 Command(w, ID_WM_DOWN);   // 回到 m1、m2、m10
                 Check(IsGrid(w) && CtlText(w, ID_WM_VIEW) == L"縮圖", "thumbnail view is the default");
                 TestDrag(p, w, build, root, xml);

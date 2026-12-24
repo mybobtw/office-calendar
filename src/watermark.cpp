@@ -140,6 +140,14 @@ bool AddImage(std::vector<WmImage>& images, const std::wstring& path, std::wstri
     return true;
 }
 
+std::wstring MonthsLabel(size_t index, size_t count) {
+    if (count == 1) return L"全部月份";
+    if (count == 2) return index ? L"偶數月" : L"奇數月";
+    std::wstring out;
+    for (size_t m = index; count && m < kMaxImages; m += count) out += (out.empty() ? L"" : L"、") + std::to_wstring(m + 1);
+    return out + L" 月";
+}
+
 std::string Base64(const std::string& data) {
     static const char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string out;
@@ -171,12 +179,18 @@ void ApplyWatermark(std::string& html, const Watermark& wm, int monthsPerPage) {
         "-webkit-print-color-adjust: exact; print-color-adjust: exact; opacity: " + alpha + "; "
         "background: " + (single ? url(wm.images[0]) + " " : std::string()) + "center / "
         + (wm.stretch ? "100% 100%" : "contain") + " no-repeat; }\r\n";
-    // 多張時第 i 張對應第 i 個月：依版面換算成第幾頁、第幾格；沒有圖的月份不加底圖
+    // 多張時第 m 個月用第 (m-1) % 張數 張：依版面換算成第幾頁、第幾格。
+    // 同一張圖的各月份併成一條規則，圖檔資料只嵌入一次
     if (!single) {
         const size_t per = monthsPerPage > 0 ? static_cast<size_t>(monthsPerPage) : 6;
-        for (size_t i = 0; i < wm.images.size() && i < kMaxImages; i++)
-            css += "article:nth-of-type(" + std::to_string(i / per + 1) + ") section:nth-of-type(" + std::to_string(i % per + 1)
-                   + ") .grid:not(.wk)::before { background-image: " + url(wm.images[i]) + "; }\r\n";
+        const size_t count = wm.images.size() < kMaxImages ? wm.images.size() : kMaxImages;
+        for (size_t i = 0; i < count; i++) {
+            std::string months;
+            for (size_t m = i; m < kMaxImages; m += count)
+                months += std::string(months.empty() ? "" : ",\r\n") + "article:nth-of-type(" + std::to_string(m / per + 1)
+                          + ") section:nth-of-type(" + std::to_string(m % per + 1) + ") .grid:not(.wk)::before";
+            css += months + " { background-image: " + url(wm.images[i]) + "; }\r\n";
+        }
     }
     // 日期後方墊半透明白底並加深灰字，確保底圖上仍清楚易讀
     css += ".grid div:not(.off):not(.named) { background: rgba(255, 255, 255, .5); }\r\n"

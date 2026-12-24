@@ -593,7 +593,19 @@ void PaintCell(HWND h, HDC dc, const RECT& r, int index, bool enabled) {
     RECT month = { box.left + S(3), area.bottom, box.right - S(3), area.bottom + line };
     RECT name = { month.left, month.bottom, month.right, month.bottom + line };
     const UINT format = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX;
-    Text(dc, text.substr(0, cut).c_str(), month, ink, format, BoldFont());
+    // 月份清單放不下時改用緊湊寫法（1,4,7,10月）
+    std::wstring months = text.substr(0, cut);
+    SIZE size = {};
+    const HGDIOBJ previous = SelectObject(dc, BoldFont());
+    GetTextExtentPoint32W(dc, months.c_str(), static_cast<int>(months.size()), &size);
+    SelectObject(dc, previous);
+    if (size.cx > month.right - month.left) {
+        std::wstring compact;
+        for (const wchar_t c : months)
+            if (c != L' ') compact += c == L'、' ? L',' : c;
+        months = compact;
+    }
+    Text(dc, months.c_str(), month, ink, format, BoldFont());
     if (cut != std::wstring::npos) Text(dc, text.substr(cut + 1).c_str(), name, ink, format, BaseFont());
     if (selected && GetFocus() == h && !(SendMessageW(h, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS)) {
         RECT ring = box;

@@ -71,7 +71,7 @@ const NoteCard kNoteCards[] = {
     { kPageNotes, 136, 128, L"底圖圖檔需求",
       { L"• 支援 PNG、JPG、BMP、GIF、WEBP（WEBP 需系統解碼器），依檔案內容判斷",
         L"• 單張最大 20 MB；像素上限 5,000 萬、單邊上限 16,384",
-        L"• 最多 12 張，合計上限 60 MB" } },
+        L"• 張數須為 0、1、2、3、4、6 或 12（重覆填滿 12 個月），合計上限 60 MB" } },
     { kPageNotes, 276, 128, L"底圖建議",
       { L"• 比例約 1.4:1（例如 1400×1000）",
         L"• 裁掉四周透明留白，使用透明背景的 PNG",
@@ -426,16 +426,18 @@ void RefreshWm(int sel = -1) {
     for (const HWND each : { g_wmRows, g_wmGrid }) {
         SendMessageW(each, LB_RESETCONTENT, 0, 0);
         for (size_t i = 0; i < count; i++) {
-            const wstring row = (count == 1 ? wstring(L"全部月份") : std::to_wstring(i + 1) + L" 月") + L"　" + g_data.wmImages[i].name;
+            const wstring row = oc::MonthsLabel(i, count) + L"　" + g_data.wmImages[i].name;
             SendMessageW(each, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(row.c_str()));
         }
     }
     ui::SetThumbnails(g_wmGrid, Thumbnails());
     const HWND list = H(ID_WM_LIST);
     if (sel >= 0 && count) SendMessageW(list, LB_SETCURSEL, (std::min)(static_cast<size_t>(sel), count - 1), 0);
+    // 張數無法整除 12（移除圖片後或舊資料）仍照樣重覆套用，以紅字提醒
     SetTxt(ID_WM_NAME, !count ? wstring(L"未設定底圖")
-                              : count == 1 ? wstring(L"1 張，套用全部月份")
-                                           : std::to_wstring(count) + L" 張，依序套用 1–" + std::to_wstring(count) + L" 月");
+                       : count == 1 ? wstring(L"1 張，套用全部月份")
+                       : oc::AllowedCount(count) ? std::to_wstring(count) + L" 張，依序重覆填滿 12 個月"
+                       : L"注意：目前 " + std::to_wstring(count) + L" 張，請調整為 1、2、3、4、6、12 張");
     UpdateWmButtons();
 }
 
@@ -500,6 +502,16 @@ bool PickImages(std::vector<wstring>& out) {
 void ImportWatermarks() {
     std::vector<wstring> paths;
     if (!PickImages(paths)) return;
+    // 匯入是加到清單末端，合計張數須能整除 12
+    const size_t total = g_data.wmImages.size() + paths.size();
+    if (!oc::AllowedCount(total)) {
+        MessageBoxW(g_wnd, (L"匯入底圖失敗：底圖張數須能整除 12 個月。\r\n目前 " + std::to_wstring(g_data.wmImages.size()) + L" 張，本次選取 "
+                            + std::to_wstring(paths.size()) + L" 張，合計 " + std::to_wstring(total)
+                            + L" 張。\r\n合計可為 1、2、3、4、6 或 12 張（匯入會加到清單末端；要整組更換請先按「全部移除」）。").c_str(),
+                    kTitle, MB_OK | MB_ICONWARNING);
+        Status(L"匯入底圖失敗");
+        return;
+    }
     const HCURSOR cursor = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
     std::vector<oc::WmImage> images = g_data.wmImages;
     const int first = static_cast<int>(images.size());
@@ -1168,6 +1180,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         else if (id == ID_VERSION || id == ID_ABOUT_VERSION) c = RGB(96, 125, 139);
         else if (id == ID_TOTALS) c = RGB(16, 110, 50);
         else if (id == ID_STATUS) c = RGB(170, 70, 0);
+        else if (id == ID_WM_NAME && !oc::AllowedCount(g_data.wmImages.size())) c = RGB(196, 30, 30);
         const COLORREF back = id == ID_STATUS ? ui::kBg : ui::kCard;
         SetTextColor(dc, c);
         SetBkColor(dc, back);
@@ -1217,6 +1230,10 @@ int CliExport(const wstring& csv, const wstring& outDir, const std::vector<wstri
     if (!oc::LoadCalendar(csv, cal, err)) { CliPrint(L"CSV 錯誤：" + err); return oc::kExportBadCsv; }
     oc::Watermark store;
     const oc::Watermark* wm = nullptr;
+    if (!oc::AllowedCount(images.size())) {
+        CliPrint(L"底圖錯誤：張數須為 0、1、2、3、4、6 或 12（本次 " + std::to_wstring(images.size()) + L" 張）");
+        return oc::kExportBadCsv;
+    }
     for (const wstring& image : images)
         if (!oc::AddImage(store.images, image, err)) { CliPrint(L"底圖錯誤：" + image + L"：" + err); return oc::kExportBadCsv; }
     if (!images.empty()) {
@@ -1244,7 +1261,7 @@ int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     wstring csv, outDir;
-    std::vector<wstring> images;   // 依參數順序對應 1、2、…月
+    std::vector<wstring> images;   // 依參數順序對應 1、2、…月並重覆填滿
     int opacity = oc::kOpacityDefault;
     bool cli = false, bad = false, wmArgs = false;
     for (int i = 1; argv && i < argc; i++) {

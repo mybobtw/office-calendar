@@ -102,10 +102,25 @@ static oc::Watermark Fake(size_t n) {
     return wm;
 }
 
-// 多張底圖：第 m 個月的樣式放第 m 張圖，每張只嵌入一次
+// 第 month 個月（1 起）在 per 個月一頁的版面中套用的圖（base64）；沒有規則時回傳空字串
+static std::string MonthData(const std::string& html, size_t month, size_t per) {
+    const std::string selector = "article:nth-of-type(" + std::to_string((month - 1) / per + 1) + ") section:nth-of-type("
+                                 + std::to_string((month - 1) % per + 1) + ") .grid:not(.wk)::before";
+    size_t at = html.find(selector);
+    if (at == std::string::npos) return std::string();
+    at = html.find("base64,", at);
+    return at == std::string::npos ? std::string() : html.substr(at + 7, html.find('"', at) - at - 7);
+}
+
+// 多張底圖：第 m 個月用第 (m-1) % n 張，每張圖只嵌入一次
 static void TestMonths(const oc::Calendar& cal) {
     std::wstring err, warning;
-    for (size_t count : { size_t(1), size_t(3), size_t(12) })
+    for (size_t count = 0; count <= 13; count++)
+        CHECK(oc::AllowedCount(count) == (count == 0 || count == 1 || count == 2 || count == 3 || count == 4 || count == 6 || count == 12), "allowed counts");
+    CHECK(oc::MonthsLabel(0, 1) == L"全部月份" && oc::MonthsLabel(0, 2) == L"奇數月" && oc::MonthsLabel(1, 2) == L"偶數月"
+          && oc::MonthsLabel(0, 3) == L"1、4、7、10 月" && oc::MonthsLabel(3, 4) == L"4、8、12 月" && oc::MonthsLabel(5, 6) == L"6、12 月"
+          && oc::MonthsLabel(11, 12) == L"12 月" && oc::MonthsLabel(0, 5) == L"1、6、11 月" && oc::MonthsLabel(2, 5) == L"3、8 月", "month labels");
+    for (size_t count = 1; count <= 12; count++)
         for (int per : { 1, 3, 6, 12 }) {
             const oc::Watermark wm = Fake(count);
             std::string html;
@@ -117,13 +132,13 @@ static void TestMonths(const oc::Calendar& cal) {
                 continue;
             }
             bool mapped = true;
-            for (size_t i = 0; i < count; i++) {
-                const std::string rule = "article:nth-of-type(" + std::to_string(i / per + 1) + ") section:nth-of-type(" + std::to_string(i % per + 1)
-                                         + ") .grid:not(.wk)::before { background-image: url(\"data:image/png;base64," + oc::Base64(wm.images[i].bytes) + "\"); }";
-                if (Count(html, rule) != 1 || Count(html, oc::Base64(wm.images[i].bytes)) != 1) mapped = false;
-            }
-            CHECK(mapped, "month m holds image m, each embedded once");
-            CHECK(Count(html, "background-image") == count && Count(html, "url(") == count, "one rule per image, none for other months");
+            for (size_t month = 1; month <= 12; month++)
+                if (MonthData(html, month, static_cast<size_t>(per)) != oc::Base64(wm.images[(month - 1) % count].bytes)) mapped = false;
+            CHECK(mapped, "month m holds image (m-1) % n");
+            bool once = true;
+            for (const oc::WmImage& image : wm.images) once = once && Count(html, oc::Base64(image.bytes)) == 1;
+            CHECK(once && Count(html, "background-image") == count && Count(html, "url(") == count
+                  && Count(html, "nth-of-type") == 24, "each image embedded once, all 12 months covered");
         }
 }
 
