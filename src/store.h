@@ -2,6 +2,7 @@
 #pragma once
 #include <map>
 #include <string>
+#include <vector>
 #include "calendar.h"
 #include "watermark.h"
 
@@ -10,7 +11,6 @@ namespace oc {
 struct Settings {
     std::wstring outDir;
     int year = 0;
-    std::wstring wmName;          // 底圖原始檔名；空字串表示未設定
     int wmOpacity = kOpacityDefault;
     bool wmStretch = false;
     int previewMonths = 6;        // 預覽一頁的月數：1、3、6、12
@@ -21,7 +21,7 @@ inline bool ValidPreviewMonths(int n) { return n == 1 || n == 3 || n == 6 || n =
 struct AppData {
     Settings settings;
     std::map<int, Calendar> calendars;   // 西元年 → 已匯入資料
-    std::string wmBytes;                 // 底圖原始內容
+    std::vector<WmImage> wmImages;       // 底圖（依月份順序）；mime 於使用前驗證時填入
 };
 
 enum class LoadState {

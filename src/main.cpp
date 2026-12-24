@@ -4,6 +4,7 @@
 #include <commdlg.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <shlwapi.h>
 #include <shobjidl.h>
 #include <process.h>
 #include <algorithm>
@@ -24,6 +25,7 @@
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "comdlg32.lib")
 #pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
@@ -35,27 +37,45 @@ namespace {
 const wchar_t* const kClass = L"OfficeCalendar_Main";
 const wchar_t* const kViewClass = L"OfficeCalendar_Preview";
 const wchar_t* const kTitle = L"辦公日曆表產生器";
-const UINT WM_APP_DONE = WM_APP + 2, WM_APP_SHOW = WM_APP + 3, WM_APP_ENV = WM_APP + 4, WM_APP_PREVIEW = WM_APP + 5, WM_APP_NOTICE = WM_APP + 6;
+const UINT WM_APP_DONE = WM_APP + 2, WM_APP_SHOW = WM_APP + 3, WM_APP_ENV = WM_APP + 4, WM_APP_PREVIEW = WM_APP + 5, WM_APP_NOTICE = WM_APP + 6, WM_APP_REORDER = WM_APP + 7;
 
 enum {
     ID_TAB = 100,
     ID_YEAR = 110, ID_IMPORT, ID_OUTDIR, ID_BROWSE, ID_EXP_HTML, ID_EXP_PDF, ID_PREVIEW, ID_OPENDIR, ID_TOTALS, ID_EXP_PNG, ID_EXP_YEAR,
     ID_STATUS = 150, ID_LOGO, ID_APPNAME, ID_VERSION,
     ID_PV_PREV = 160, ID_PV_NEXT, ID_PV_VIEW, ID_PV_MODE, ID_PV_RANGE,
-    ID_WM_IMPORT = 170, ID_WM_REMOVE, ID_WM_NAME, ID_WM_OPACITY, ID_WM_FIT, ID_DATAPATH
+    ID_WM_IMPORT = 170, ID_WM_REMOVE, ID_WM_NAME, ID_WM_OPACITY, ID_WM_FIT, ID_DATAPATH,
+    ID_WM_LIST, ID_WM_UP, ID_WM_DOWN, ID_WM_CLEAR,
+    ID_NOTE_LINE = 180,   // 注意事項、版權各卡片的內文依序編號
+    ID_ABOUT_LOGO = 200, ID_ABOUT_NAME, ID_ABOUT_VERSION, ID_ABOUT_COPY
 };
 
 const COLORREF kBlue = ui::kAccent, kGreen = RGB(16, 137, 62), kOrange = RGB(202, 80, 16),
                kPurple = RGB(136, 23, 152), kTeal = RGB(0, 130, 153), kGray = RGB(96, 96, 96);
-const wchar_t* const kTabName[3] = { L"匯入", L"預覽", L"匯出" };
-enum { kPageImport, kPagePreview, kPageExport };
-
-// 背景工作使用的底圖設定
-struct WmChoice {
-    bool use = false;
-    std::string bytes;
-    int opacity = oc::kOpacityDefault;
-    bool stretch = false;
+const wchar_t* const kTabName[5] = { L"匯入", L"預覽", L"匯出", L"注意事項", L"版權" };
+enum { kPageImport, kPagePreview, kPageExport, kPageNotes, kPageAbout };
+const wchar_t* const kCopyright = L"Copyright © 2026 office-calendar";   // 與 app.rc 的 LegalCopyright 一致
+// 注意事項與版權頁的文字卡片；上限數字須與 watermark.h、watermark.cpp 的常數一致
+struct NoteCard { int page, y, h; const wchar_t* title; const wchar_t* lines[3]; };
+const NoteCard kNoteCards[] = {
+    { kPageNotes, 136, 128, L"底圖圖檔需求",
+      { L"• 支援 PNG、JPG、BMP、GIF、WEBP（WEBP 需系統解碼器），依檔案內容判斷",
+        L"• 單張最大 20 MB；像素上限 5,000 萬、單邊上限 16,384",
+        L"• 最多 12 張，合計上限 60 MB" } },
+    { kPageNotes, 276, 128, L"底圖建議",
+      { L"• 比例約 1.4:1（例如 1400×1000）",
+        L"• 裁掉四周透明留白，使用透明背景的 PNG",
+        L"• 圖案置中、顏色不宜太深（節日的紅色格會蓋住底圖）" } },
+    { kPageNotes, 416, 80, L"顯示方式",
+      { L"• 「置中」維持比例，「拉伸填滿」會變形；兩者都不裁切", nullptr, nullptr } },
+    { kPageAbout, 248, 128, L"聲明",
+      { L"版權所有",
+        L"僅使用 Windows 內建元件，未使用第三方函式庫",
+        L"外部相依：Microsoft Edge（Microsoft Edge 為 Microsoft 的商標）" } },
+    { kPageAbout, 388, 128, L"資料說明",
+      { L"假日資料來源：政府資料開放平臺（https://data.gov.tw/）",
+        L"請自行下載 CSV 後匯入；本程式不會連網下載",
+        L"農曆與節氣由程式計算，正式使用前請與官方公告核對" } },
 };
 
 struct Job {
@@ -63,7 +83,7 @@ struct Job {
     oc::Calendar calendar;
     wstring outDir, edge;
     bool html = false, pdf = false, png = false;
-    WmChoice wm;
+    oc::Watermark wm;
 };
 struct Preview {
     int year = 0;
@@ -167,7 +187,8 @@ COLORREF ButtonColor(int id) {
     switch (id) {
     case ID_IMPORT: return kPurple;
     case ID_WM_IMPORT: return RGB(121, 85, 72);
-    case ID_WM_REMOVE: return RGB(196, 43, 28);
+    case ID_WM_REMOVE: case ID_WM_CLEAR: return RGB(196, 43, 28);
+    case ID_WM_UP: case ID_WM_DOWN: return kTeal;
     case ID_EXP_PNG: return kPurple;
     case ID_EXP_HTML: return kBlue;
     case ID_EXP_PDF: return kGreen;
@@ -284,50 +305,128 @@ void ImportCsv() {
 }
 
 // ================= 底圖（浮水印） =================
-WmChoice CurrentWm() { return { !g_set.wmName.empty(), g_data.wmBytes, g_set.wmOpacity, g_set.wmStretch }; }
+oc::Watermark CurrentWm() { return { g_data.wmImages, g_set.wmOpacity, g_set.wmStretch }; }
 
-// 驗證已保存的底圖；未設定時 wm 保持空指標
-bool LoadStoredWm(const WmChoice& choice, oc::Watermark& store, const oc::Watermark*& wm, wstring& err) {
+// 使用前驗證已保存的底圖；未設定時 wm 保持空指標
+bool LoadStoredWm(oc::Watermark& stored, const oc::Watermark*& wm, wstring& err) {
     wm = nullptr;
-    if (!choice.use) return true;
-    if (!oc::CheckImage(choice.bytes, store, err)) { err = L"底圖無法讀取，請重新匯入或移除底圖：" + err; return false; }
-    store.opacity = choice.opacity;
-    store.stretch = choice.stretch;
-    wm = &store;
+    for (oc::WmImage& image : stored.images)
+        if (!oc::CheckImage(image, err)) { err = L"底圖「" + image.name + L"」無法讀取，請移除後重新匯入：" + err; return false; }
+    if (!stored.images.empty()) wm = &stored;
     return true;
 }
 
-void RefreshWm() {
-    SetTxt(ID_WM_NAME, g_set.wmName.empty() ? wstring(L"（未設定底圖）") : g_set.wmName);
-    EnableWindow(H(ID_WM_REMOVE), !g_set.wmName.empty());
+int WmSel() { return static_cast<int>(SendMessageW(H(ID_WM_LIST), LB_GETCURSEL, 0, 0)); }
+
+void UpdateWmButtons() {
+    const int sel = WmSel(), count = static_cast<int>(g_data.wmImages.size());
+    const HWND focus = GetFocus();
+    EnableWindow(H(ID_WM_UP), sel > 0);
+    EnableWindow(H(ID_WM_DOWN), sel >= 0 && sel < count - 1);
+    EnableWindow(H(ID_WM_REMOVE), sel >= 0);
+    EnableWindow(H(ID_WM_CLEAR), count > 0);
+    if (focus && GetParent(focus) == g_wnd && !IsWindowEnabled(focus)) SetFocus(H(ID_WM_LIST));   // 鍵盤焦點不留在停用的按鈕上
 }
 
-void ImportWatermark() {
-    wstring path, err;
-    if (!PickFile(L"圖片 (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp)\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp\0所有檔案\0*.*\0", L"匯入底圖", path)) return;
-    oc::Watermark image;
-    if (!oc::LoadImageFile(path, image, err)) {
-        MessageBoxW(g_wnd, (L"匯入底圖失敗：\r\n" + err).c_str(), kTitle, MB_OK | MB_ICONWARNING);
-        Status(L"匯入底圖失敗");
-        return;
+void RefreshWm(int sel = -1) {
+    const size_t count = g_data.wmImages.size();
+    const HWND list = H(ID_WM_LIST);
+    SendMessageW(list, LB_RESETCONTENT, 0, 0);
+    for (size_t i = 0; i < count; i++) {
+        const wstring row = (count == 1 ? wstring(L"全部月份") : std::to_wstring(i + 1) + L" 月") + L"　" + g_data.wmImages[i].name;
+        SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(row.c_str()));
     }
-    const oc::AppData before = g_data;
-    g_data.wmBytes = image.bytes;
-    g_set.wmName = path.substr(path.find_last_of(L"\\/") + 1);
-    if (!SaveSettings()) { g_data = before; return; }
-    RefreshWm();
+    if (sel >= 0 && count) SendMessageW(list, LB_SETCURSEL, (std::min)(static_cast<size_t>(sel), count - 1), 0);
+    SetTxt(ID_WM_NAME, !count ? wstring(L"未設定底圖")
+                              : count == 1 ? wstring(L"1 張，套用全部月份")
+                                           : std::to_wstring(count) + L" 張，依序套用 1–" + std::to_wstring(count) + L" 月");
+    UpdateWmButtons();
+}
+
+// 底圖清單變更：立即存檔，失敗時還原
+void CommitWm(std::vector<oc::WmImage>& images, int sel, const wstring& status) {
+    g_data.wmImages.swap(images);
+    if (!SaveSettings()) { g_data.wmImages.swap(images); return; }
+    RefreshWm(sel);
     RequestPreview();
-    Status(L"已匯入底圖 " + g_set.wmName);
+    Status(status);
+}
+
+// 可複選圖檔；依檔名自然順序（1、2、…、10）排列
+bool PickImages(std::vector<wstring>& out) {
+    IFileOpenDialog* d = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) return false;
+    DWORD o = 0;
+    d->GetOptions(&o);
+    d->SetOptions(o | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
+    const COMDLG_FILTERSPEC types[] = { { L"圖片", L"*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp" }, { L"所有檔案", L"*.*" } };
+    d->SetFileTypes(2, types);
+    d->SetTitle(L"匯入底圖（可選多張）");
+    if (SUCCEEDED(d->Show(g_wnd))) {
+        IShellItemArray* items = nullptr;
+        if (SUCCEEDED(d->GetResults(&items))) {
+            DWORD n = 0;
+            items->GetCount(&n);
+            for (DWORD i = 0; i < n; i++) {
+                IShellItem* it = nullptr;
+                if (FAILED(items->GetItemAt(i, &it))) continue;
+                PWSTR p = nullptr;
+                if (SUCCEEDED(it->GetDisplayName(SIGDN_FILESYSPATH, &p))) { out.push_back(p); CoTaskMemFree(p); }
+                it->Release();
+            }
+            items->Release();
+        }
+    }
+    d->Release();
+    std::sort(out.begin(), out.end(), [](const wstring& a, const wstring& b) {
+        return StrCmpLogicalW(PathFindFileNameW(a.c_str()), PathFindFileNameW(b.c_str())) < 0;
+    });
+    return !out.empty();
+}
+
+// 全部通過檢查才加到清單末端
+void ImportWatermarks() {
+    std::vector<wstring> paths;
+    if (!PickImages(paths)) return;
+    const HCURSOR cursor = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+    std::vector<oc::WmImage> images = g_data.wmImages;
+    const int first = static_cast<int>(images.size());
+    wstring err;
+    for (const wstring& path : paths)
+        if (!oc::AddImage(images, path, err)) {
+            SetCursor(cursor);
+            MessageBoxW(g_wnd, (L"匯入底圖失敗：\r\n" + wstring(PathFindFileNameW(path.c_str())) + L"\r\n" + err).c_str(), kTitle, MB_OK | MB_ICONWARNING);
+            Status(L"匯入底圖失敗");
+            return;
+        }
+    CommitWm(images, first, L"已匯入 " + std::to_wstring(paths.size()) + L" 張底圖");
+    SetCursor(cursor);
+}
+
+// 上移、下移與滑鼠拖曳共用：把第 from 張移到第 to 個位置（月份跟著順序），保持選取
+void MoveWatermark(int from, int to) {
+    const int count = static_cast<int>(g_data.wmImages.size());
+    if (from < 0 || from >= count || to < 0 || to >= count || from == to) return;
+    std::vector<oc::WmImage> images = g_data.wmImages;
+    const auto at = images.begin();
+    if (from < to) std::rotate(at + from, at + from + 1, at + to + 1);
+    else std::rotate(at + to, at + from, at + from + 1);
+    CommitWm(images, to, L"已調整底圖順序");
 }
 
 void RemoveWatermark() {
-    const oc::AppData before = g_data;
-    g_data.wmBytes.clear();
-    g_set.wmName.clear();
-    if (!SaveSettings()) { g_data = before; return; }
-    RefreshWm();
-    RequestPreview();
-    Status(L"已移除底圖");
+    const int sel = WmSel();
+    if (sel < 0 || sel >= static_cast<int>(g_data.wmImages.size())) return;
+    std::vector<oc::WmImage> images = g_data.wmImages;
+    const wstring name = images[static_cast<size_t>(sel)].name;
+    images.erase(images.begin() + sel);
+    CommitWm(images, sel, L"已移除底圖 " + name);
+}
+
+void ClearWatermarks() {
+    if (g_data.wmImages.empty()) return;
+    std::vector<oc::WmImage> images;
+    CommitWm(images, -1, L"已移除全部底圖");
 }
 
 // ================= 背景匯出 =================
@@ -335,10 +434,9 @@ unsigned __stdcall Worker(void* p) {
     std::unique_ptr<Job> job(static_cast<Job*>(p));
     JobResult r;
     wstring err;
-    oc::Watermark store;
     const oc::Watermark* wm = nullptr;
     if (!job->hasCalendar) { r.code = oc::kExportBadCsv; r.message = L"尚未匯入 CSV"; }
-    else if (!LoadStoredWm(job->wm, store, wm, err)) { r.code = oc::kExportBadCsv; r.message = err; }
+    else if (!LoadStoredWm(job->wm, wm, err)) { r.code = oc::kExportBadCsv; r.message = err; }
     else r.code = oc::ExportAll(job->calendar, job->outDir, job->html, job->pdf, job->png, job->edge, r.message, wm);
     { std::lock_guard<std::mutex> lock(g_resMx); g_result = r; }
     PostMessageW(g_wnd, WM_APP_DONE, 0, 0);
@@ -347,6 +445,7 @@ unsigned __stdcall Worker(void* p) {
 
 void SetBusy(bool busy) {
     g_busy = busy;
+    ui::LockDrag(busy);
     for (int id : { ID_IMPORT, ID_EXP_PNG, ID_EXP_HTML, ID_EXP_PDF, ID_PREVIEW, ID_WM_IMPORT }) EnableWindow(H(id), !busy);
 }
 
@@ -412,16 +511,15 @@ struct PreviewJob {
     int year = 0;
     oc::Calendar calendar;
     wstring edge;
-    WmChoice wm;
+    oc::Watermark wm;
     int months = 6;
 };
 
-void BuildPreview(const PreviewJob& job, Preview& out) {
+void BuildPreview(PreviewJob& job, Preview& out) {
     std::string html, pdf;
     wstring warning, err;
-    oc::Watermark store;
     const oc::Watermark* wm = nullptr;
-    if (!LoadStoredWm(job.wm, store, wm, err) || !oc::RenderHtml(job.calendar, html, warning, err, wm, job.months)) {
+    if (!LoadStoredWm(job.wm, wm, err) || !oc::RenderHtml(job.calendar, html, warning, err, wm, job.months)) {
         out.message = L"預覽產生失敗：" + err;
         return;
     }
@@ -528,13 +626,15 @@ LRESULT CALLBACK ViewProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 }
 
 // ================= 版面 =================
+// y 為負值時由底部起算；h 為負值時是下邊距
 struct Card { int page, y, h; };
 const Card kCards[] = {
     { -1, 12, 64 },                                                                       // 標題
-    { kPageImport, 136, 132 }, { kPageImport, 280, 136 }, { kPageImport, 428, 40 },       // 行事曆資料、底圖、資料檔
+    { kPageAbout, 136, 100 },                                                             // 版權：程式資訊
+    { kPageImport, 136, 132 }, { kPageImport, 280, -92 }, { kPageImport, -80, 40 },       // 行事曆資料、底圖、資料檔
     { kPagePreview, 136, 60 },                                                            // 預覽工具列
     { kPageExport, 136, 132 }, { kPageExport, 280, 136 }                                  // 匯出設定、匯出動作
-};
+};                                                                                        // 文字卡片見 kNoteCards
 
 void PaintMain(HWND h, HDC target) {
     RECT r;
@@ -547,8 +647,19 @@ void PaintMain(HWND h, HDC target) {
     DeleteObject(back);
     for (const Card& c : kCards) {
         if (c.page >= 0 && c.page != g_page) continue;
-        const RECT card = { ui::S(16), ui::S(c.y), r.right - ui::S(16), ui::S(c.y + c.h) };
+        const int top = c.y < 0 ? r.bottom + ui::S(c.y) : ui::S(c.y);
+        const int bottom = c.h < 0 ? r.bottom + ui::S(c.h) : top + ui::S(c.h);
+        const RECT card = { ui::S(16), top, r.right - ui::S(16), bottom };
         ui::Panel(dc, card, ui::S(10), ui::kCard, ui::kLine, ui::S(1));
+    }
+    for (const NoteCard& c : kNoteCards) {
+            if (c.page != g_page) continue;
+            const RECT card = { ui::S(16), ui::S(c.y), r.right - ui::S(16), ui::S(c.y + c.h) };
+            ui::Panel(dc, card, ui::S(10), ui::kCard, ui::kLine, ui::S(1));
+        }
+    if (g_page == kPageImport) {   // 底圖清單的外框
+        const RECT frame = { ui::S(32), ui::S(416), r.right - ui::S(32), r.bottom - ui::S(104) };
+        ui::Panel(dc, frame, ui::S(8), ui::kCard, ui::kLine, ui::S(1));
     }
     if (g_page == kPageExport) {   // 匯出資料夾輸入框的外框
         const RECT frame = { ui::S(124), ui::S(218), r.right - ui::S(134), ui::S(254) };
@@ -578,9 +689,10 @@ void Layout() {
 void ApplyMetrics() {
     TabCtrl_SetItemSize(g_tab, ui::S(120), ui::S(36));
     for (int id : { ID_YEAR, ID_PV_MODE, ID_WM_OPACITY, ID_WM_FIT }) ui::SizeCombo(H(id), 36);
+    SendMessageW(H(ID_WM_LIST), LB_SETITEMHEIGHT, 0, ui::S(24));
     HICON logo = nullptr;
     if (SUCCEEDED(LoadIconWithScaleDown(g_inst, MAKEINTRESOURCEW(1), ui::S(48), ui::S(48), &logo))) {
-        SendMessageW(H(ID_LOGO), STM_SETICON, reinterpret_cast<WPARAM>(logo), 0);
+        for (int id : { ID_LOGO, ID_ABOUT_LOGO }) SendMessageW(H(id), STM_SETICON, reinterpret_cast<WPARAM>(logo), 0);
         if (g_logo) DestroyIcon(g_logo);
         g_logo = logo;
     }
@@ -594,7 +706,7 @@ void BuildUi() {
     Static(-1, L"版本 " VER_WSTR, 88, 46, 400, 22, ID_VERSION);
 
     g_tab = Make(-1, WC_TABCONTROLW, L"", TCS_FIXEDWIDTH | WS_TABSTOP, 16, 88, 16, 40, ID_TAB, kStretch);
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 5; i++) {
         TCITEMW t = {};
         t.mask = TCIF_TEXT;
         t.pszText = const_cast<LPWSTR>(kTabName[i]);
@@ -614,16 +726,20 @@ void BuildUi() {
     Combo(kPageImport, 120, 180, 200, ID_YEAR);
     Button(kPageImport, L"匯入 CSV", 336, 180, 120, ID_IMPORT);
     Static(kPageImport, L"", 32, 228, 32, 28, ID_TOTALS, 0, kStretch, ui::KeyFont());
-    Static(kPageImport, L"底圖浮水印", 32, 290, 200, 24, 0, 0, 0, ui::HeadingFont());
-    Static(kPageImport, L"底圖圖檔", 32, 324, 88, 36);
-    Button(kPageImport, L"匯入底圖", 124, 324, 104, ID_WM_IMPORT);
-    Button(kPageImport, L"移除底圖", 240, 324, 104, ID_WM_REMOVE);
-    Static(kPageImport, L"", 360, 324, 32, 36, ID_WM_NAME, SS_NOPREFIX | SS_ENDELLIPSIS, kStretch);
+    Static(kPageImport, L"底圖浮水印", 32, 290, 100, 24, 0, 0, 0, ui::HeadingFont());
+    Static(kPageImport, L"", 140, 290, 32, 24, ID_WM_NAME, SS_NOPREFIX | SS_ENDELLIPSIS, kStretch);
+    Button(kPageImport, L"匯入底圖", 32, 324, 104, ID_WM_IMPORT);
+    Button(kPageImport, L"上移", 148, 324, 72, ID_WM_UP);
+    Button(kPageImport, L"下移", 232, 324, 72, ID_WM_DOWN);
+    Button(kPageImport, L"移除", 316, 324, 72, ID_WM_REMOVE);
+    Button(kPageImport, L"全部移除", 400, 324, 96, ID_WM_CLEAR);
     Static(kPageImport, L"不透明度", 32, 368, 88, 36);
     Combo(kPageImport, 124, 368, 104, ID_WM_OPACITY);
     Static(kPageImport, L"顯示方式", 240, 368, 76, 36);
     Combo(kPageImport, 324, 368, 140, ID_WM_FIT);
-    Static(kPageImport, L"", 32, 437, 32, 22, ID_DATAPATH, SS_NOPREFIX | SS_PATHELLIPSIS, kStretch);
+    ui::TrackList(Make(kPageImport, L"LISTBOX", L"", LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP,
+                       36, 420, 36, 108, ID_WM_LIST, kStretch | kFill), WM_APP_REORDER);
+    Static(kPageImport, L"", 32, 71, 32, 22, ID_DATAPATH, SS_NOPREFIX | SS_PATHELLIPSIS, kStretch | kBottom);
     SetTxt(ID_DATAPATH, (g_fallback ? L"設定檔（程式資料夾無法寫入）：" : L"設定檔：") + g_dataPath);
 
     Static(kPageExport, L"匯出設定", 32, 146, 200, 24, 0, 0, 0, ui::HeadingFont());
@@ -638,6 +754,22 @@ void BuildUi() {
     Button(kPageExport, L"匯出 PDF", 296, 324, 120, ID_EXP_PDF);
     Button(kPageExport, L"開啟瀏覽器預覽", 32, 368, 120, ID_PREVIEW);
     Button(kPageExport, L"開啟資料夾", 164, 368, 120, ID_OPENDIR);
+
+    int line = ID_NOTE_LINE;
+    for (const NoteCard& c : kNoteCards) {
+        Static(c.page, c.title, 32, c.y + 10, 200, 24, 0, 0, 0, ui::HeadingFont());
+        int y = c.y + 44;
+        for (const wchar_t* text : c.lines) {
+            if (!text) break;
+            Static(c.page, text, 32, y, 32, 24, line++, SS_NOPREFIX | SS_ENDELLIPSIS, kStretch);
+            y += 24;
+        }
+    }
+
+    Make(kPageAbout, L"STATIC", L"", SS_ICON | SS_REALSIZEIMAGE, 32, 162, 48, 48, ID_ABOUT_LOGO);
+    Static(kPageAbout, kTitle, 96, 148, 32, 28, ID_ABOUT_NAME, 0, kStretch, ui::TitleFont());
+    Static(kPageAbout, L"版本 " VER_WSTR, 96, 178, 32, 22, ID_ABOUT_VERSION, 0, kStretch);
+    Static(kPageAbout, kCopyright, 96, 202, 32, 22, ID_ABOUT_COPY, SS_NOPREFIX, kStretch);
 
     Static(-1, L"", 32, 32, 32, 22, ID_STATUS, SS_NOPREFIX | SS_PATHELLIPSIS, kStretch | kBottom);
 
@@ -686,14 +818,20 @@ void OnCommand(int id, int code) {
         }
         break;
     case ID_IMPORT: ImportCsv(); break;
-    case ID_WM_IMPORT: ImportWatermark(); break;
+    case ID_WM_IMPORT: ImportWatermarks(); break;
+    case ID_WM_UP: MoveWatermark(WmSel(), WmSel() - 1); break;
+    case ID_WM_DOWN: MoveWatermark(WmSel(), WmSel() + 1); break;
     case ID_WM_REMOVE: RemoveWatermark(); break;
+    case ID_WM_CLEAR: ClearWatermarks(); break;
+    case ID_WM_LIST:
+        if (code == LBN_SELCHANGE) UpdateWmButtons();
+        break;
     case ID_WM_OPACITY: case ID_WM_FIT:
         if (code == CBN_SELCHANGE && ComboSel(ID_WM_OPACITY) >= 0 && ComboSel(ID_WM_FIT) >= 0) {
             g_set.wmOpacity = oc::kOpacityMin + 5 * ComboSel(ID_WM_OPACITY);
             g_set.wmStretch = ComboSel(ID_WM_FIT) == 1;
             SaveSettings();
-            if (!g_set.wmName.empty()) RequestPreview();
+            if (!g_data.wmImages.empty()) RequestPreview();
         }
         break;
     case ID_PV_PREV:
@@ -722,9 +860,9 @@ void OnCommand(int id, int code) {
         wstring warning, err, path = g_dataDir + L"\\preview.html";
         const auto found = g_data.calendars.find(g_set.year);
         if (found == g_data.calendars.end()) { Status(L"尚未匯入 CSV"); break; }
-        oc::Watermark store;
+        oc::Watermark stored = CurrentWm();
         const oc::Watermark* wm = nullptr;
-        if (!LoadStoredWm(CurrentWm(), store, wm, err) || !oc::RenderHtml(found->second, html, warning, err, wm) || !oc::AtomicWrite(path, html, err)) {
+        if (!LoadStoredWm(stored, wm, err) || !oc::RenderHtml(found->second, html, warning, err, wm) || !oc::AtomicWrite(path, html, err)) {
             MessageBoxW(g_wnd, err.c_str(), kTitle, MB_OK | MB_ICONWARNING);
             break;
         }
@@ -752,6 +890,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         BuildUi();
         return 0;
     case WM_APP_DONE: OnDone(); return 0;
+    case WM_APP_REORDER: MoveWatermark(static_cast<int>(w), static_cast<int>(l)); return 0;
     case WM_APP_PREVIEW: OnPreviewDone(); return 0;
     case WM_SIZE:
         if (w != SIZE_MINIMIZED && g_tab) Layout();
@@ -774,9 +913,9 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_GETMINMAXINFO: {
-        // 最小用戶區 680×512，但不超過工作區
+        // 最小用戶區 680×620，但不超過工作區
         const UINT dpi = GetDpiForWindow(h);
-        RECT r = { 0, 0, MulDiv(680, dpi, 96), MulDiv(512, dpi, 96) };
+        RECT r = { 0, 0, MulDiv(680, dpi, 96), MulDiv(620, dpi, 96) };
         AdjustWindowRectExForDpi(&r, static_cast<DWORD>(GetWindowLongPtrW(h, GWL_STYLE)), FALSE, 0, dpi);
         MONITORINFO mi = { sizeof mi };
         POINT size = { r.right - r.left, r.bottom - r.top };
@@ -810,8 +949,8 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         HDC dc = reinterpret_cast<HDC>(w);
         int id = GetDlgCtrlID(reinterpret_cast<HWND>(l));
         COLORREF c = ui::kText;
-        if (id == ID_APPNAME) c = RGB(194, 24, 91);
-        else if (id == ID_VERSION) c = RGB(96, 125, 139);
+        if (id == ID_APPNAME || id == ID_ABOUT_NAME) c = RGB(194, 24, 91);
+        else if (id == ID_VERSION || id == ID_ABOUT_VERSION) c = RGB(96, 125, 139);
         else if (id == ID_TOTALS) c = RGB(16, 110, 50);
         else if (id == ID_STATUS) c = RGB(170, 70, 0);
         const COLORREF back = id == ID_STATUS ? ui::kBg : ui::kCard;
@@ -857,14 +996,15 @@ void CliPrint(const wstring& s) {
     }
 }
 
-int CliExport(const wstring& csv, const wstring& outDir, const wstring& image, int opacity) {
+int CliExport(const wstring& csv, const wstring& outDir, const std::vector<wstring>& images, int opacity) {
     oc::Calendar cal;
     wstring err;
     if (!oc::LoadCalendar(csv, cal, err)) { CliPrint(L"CSV 錯誤：" + err); return oc::kExportBadCsv; }
     oc::Watermark store;
     const oc::Watermark* wm = nullptr;
-    if (!image.empty()) {
-        if (!oc::LoadImageFile(image, store, err)) { CliPrint(L"底圖錯誤：" + err); return oc::kExportBadCsv; }
+    for (const wstring& image : images)
+        if (!oc::AddImage(store.images, image, err)) { CliPrint(L"底圖錯誤：" + image + L"：" + err); return oc::kExportBadCsv; }
+    if (!images.empty()) {
         store.opacity = opacity;
         wm = &store;
     }
@@ -886,14 +1026,15 @@ int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
 
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    wstring csv, outDir, image;
+    wstring csv, outDir;
+    std::vector<wstring> images;   // 依參數順序對應 1、2、…月
     int opacity = oc::kOpacityDefault;
     bool cli = false, bad = false, wmArgs = false;
     for (int i = 1; argv && i < argc; i++) {
         if (!wcscmp(argv[i], L"--tray")) continue;   // 舊版開機啟動參數，忽略
         else if (!wcscmp(argv[i], L"--edge") && i + 1 < argc) g_edgeOverride = argv[++i];
         else if (!wcscmp(argv[i], L"--export") && i + 2 < argc) { cli = true; csv = argv[++i]; outDir = argv[++i]; }
-        else if (!wcscmp(argv[i], L"--watermark") && i + 1 < argc) { image = argv[++i]; wmArgs = true; if (image.empty()) bad = true; }
+        else if (!wcscmp(argv[i], L"--watermark") && i + 1 < argc) { images.push_back(argv[++i]); wmArgs = true; if (images.back().empty()) bad = true; }
         else if (!wcscmp(argv[i], L"--opacity") && i + 1 < argc) {
             wchar_t* end = nullptr;
             const long v = wcstol(argv[++i], &end, 10);
@@ -906,13 +1047,13 @@ int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
     if (wmArgs && !cli) bad = true;
     if (argv) LocalFree(argv);
     if (bad) {
-        CliPrint(L"用法：office-calendar_x64.exe [--edge <msedge.exe>] [--export <CSV> <輸出資料夾> [--watermark <圖檔>] [--opacity 5-60]]");
+        CliPrint(L"用法：office-calendar_x64.exe [--edge <msedge.exe>] [--export <CSV> <輸出資料夾> [--watermark <圖檔>]…（最多 12 張，依序對應各月） [--opacity 5-60]]");
         return oc::kExportBadCsv;
     }
     // 命令列在本執行緒轉 PNG（WinRT），需使用多執行緒套間；介面維持單執行緒套間
     const DWORD com = cli ? COINIT_MULTITHREADED : COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE;
     if (FAILED(CoInitializeEx(nullptr, com))) return 1;
-    if (cli) return CliExport(csv, outDir, image, opacity);
+    if (cli) return CliExport(csv, outDir, images, opacity);
 
     g_mutex = CreateMutexW(nullptr, TRUE, L"Local\\office-calendar-single-instance");
     if (g_mutex && GetLastError() == ERROR_ALREADY_EXISTS) {   // 已有執行中的程式：提醒後喚醒它（不讀寫資料檔）

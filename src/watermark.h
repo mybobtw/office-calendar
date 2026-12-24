@@ -1,25 +1,35 @@
 // 年曆底圖（浮水印）：以 Windows 內建 WIC 驗證圖檔，並加到 HTML
 #pragma once
 #include <string>
+#include <vector>
 
 namespace oc {
 
-const size_t kMaxImageBytes = 20 * 1024 * 1024;
+const size_t kMaxImageBytes = 20 * 1024 * 1024;        // 單張上限
+const size_t kMaxTotalImageBytes = 60 * 1024 * 1024;   // 全部合計上限
+const size_t kMaxImages = 12;
 const int kOpacityMin = 5, kOpacityMax = 60, kOpacityDefault = 15;
 
-struct Watermark {
+struct WmImage {
+    std::wstring name;            // 原始檔名
     std::string bytes;            // 原始圖檔內容
     std::string mime;             // 依內容判定
+};
+
+struct Watermark {
+    std::vector<WmImage> images;  // 依月份順序；只有一張時套用全部月份
     int opacity = kOpacityDefault;
     bool stretch = false;         // false 置中（維持比例）、true 拉伸填滿；兩者都完整顯示整張圖
 };
 
-// 讀取並實際解碼圖檔（PNG/JPEG/BMP/GIF，系統有解碼器時含 WEBP）
-bool LoadImageFile(const std::wstring& path, Watermark& out, std::wstring& err);
-// 驗證記憶體中的圖檔內容
-bool CheckImage(const std::string& bytes, Watermark& out, std::wstring& err);
+// 讀取並實際解碼圖檔（PNG/JPEG/BMP/GIF，系統有解碼器時含 WEBP）；失敗時 out 不變
+bool LoadImageFile(const std::wstring& path, WmImage& out, std::wstring& err);
+// 驗證 image.bytes 並填入 image.mime
+bool CheckImage(WmImage& image, std::wstring& err);
+// 讀取圖檔並加到清單末端，檢查張數與合計大小；失敗時清單不變
+bool AddImage(std::vector<WmImage>& images, const std::wstring& path, std::wstring& err);
 std::string Base64(const std::string& data);
-// 在 </head> 前插入底圖樣式（資料內嵌於檔案）
-void ApplyWatermark(std::string& html, const Watermark& wm);
+// 在 </head> 前插入底圖樣式（資料內嵌於檔案）；monthsPerPage 須與版面一致
+void ApplyWatermark(std::string& html, const Watermark& wm, int monthsPerPage = 6);
 
 }  // namespace oc

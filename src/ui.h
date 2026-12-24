@@ -7,7 +7,7 @@ namespace ui {
 const COLORREF kBg = RGB(243, 246, 250), kCard = RGB(255, 255, 255), kLine = RGB(221, 227, 234),
                kText = RGB(31, 58, 95), kAccent = RGB(0, 120, 215),
                kDisabledFace = RGB(214, 219, 224), kDisabledText = RGB(120, 128, 136);
-const COLORREF kTabColor[3] = { RGB(194, 24, 91), RGB(46, 125, 50), RGB(31, 58, 95) };
+const COLORREF kTabColor[5] = { RGB(194, 24, 91), RGB(46, 125, 50), RGB(31, 58, 95), RGB(123, 31, 162), RGB(176, 76, 0) };
 
 void Startup();    // 啟動 GDI+
 void Shutdown();
@@ -44,10 +44,15 @@ void Panel(HDC dc, const RECT& r, int radius, COLORREF fill, COLORREF line = CLR
 enum class Kind { Text, Button, Combo, Tab };
 // 接手控制項的繪製；color 為按鈕底色
 void Subclass(HWND h, Kind kind, COLORREF color = 0);
-// 處理主視窗的 WM_DRAWITEM（按鈕、下拉欄位與下拉項目）
+// 處理主視窗的 WM_DRAWITEM（按鈕、下拉欄位、下拉項目與清單項目）
 void DrawItem(const DRAWITEMSTRUCT* d);
 void MeasureItem(MEASUREITEMSTRUCT* m);
 // 依目前 DPI 設定下拉選單的欄位與項目高度，height 為欄位總高（96 DPI）
 void SizeCombo(HWND combo, int height);
+// 自繪清單方塊：追蹤滑鼠所在項目、按下與放開時重畫，並可用滑鼠拖曳項目排序。
+// 放開時若順序有變，傳送 dropMessage（wParam 原索引、lParam 新索引）給上層視窗，清單內容由上層更新。
+void TrackList(HWND list, UINT dropMessage);
+// 鎖定時不可拖曳，進行中的拖曳取消
+void LockDrag(bool locked);
 
 }  // namespace ui

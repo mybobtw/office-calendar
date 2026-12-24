@@ -110,7 +110,7 @@ exit /b 0
 :icon
 cl %CF% /Fo:build\obj\ /Fe:build\make_ico.exe src\tools\make_ico.cpp /link /MACHINE:X64 /SUBSYSTEM:CONSOLE /GUARD:CF
 if errorlevel 1 goto fail
-build\make_ico.exe book.svg src\app.ico build
+build\make_ico.exe src\logo.webp src\app.ico build
 exit /b %errorlevel%
 
 :lunar

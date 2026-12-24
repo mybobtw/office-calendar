@@ -34,7 +34,23 @@ struct State {
     int down = -1;      // 頁籤：按住中的項目
 };
 
-const UINT_PTR kSubId = 1, kListSubId = 2;
+const UINT_PTR kSubId = 1, kListSubId = 2, kItemSubId = 3;
+
+HWND g_hotList = nullptr;   // 清單方塊中滑鼠所在的項目
+int g_hotItem = -1;
+
+// 清單方塊的滑鼠拖曳排序；list 非空表示按住項目中，active 表示已超過拖曳門檻
+struct Drag {
+    HWND list = nullptr;
+    bool active = false;
+    int from = -1;
+    int insert = -1;    // 插入在第 insert 項之前；-1 表示滑鼠在清單外
+    int scroll = 0;     // 自動捲動方向
+    POINT start = {}, at = {};
+};
+Drag g_drag;
+bool g_dragLocked = false;
+const UINT_PTR kScrollTimer = 0x7D01;
 
 // c 往白色靠近 percent%
 COLORREF Tint(COLORREF c, int percent) {
@@ -134,7 +150,7 @@ void PaintTab(HWND h, HDC dc, const RECT& r, const State& st) {
         RECT item;
         if (!TabCtrl_GetItemRect(h, i, &item)) continue;
         InflateRect(&item, -S(3), 0);
-        const COLORREF full = kTabColor[i % 3];
+        const COLORREF full = kTabColor[i % 5];
         // 未選取：淡色底加頁籤色的框線與文字，與停用的灰色明顯區分
         COLORREF face = Tint(full, 90), ink = full, line = full;
         if (!enabled) { face = kDisabledFace; ink = kDisabledText; }
@@ -260,6 +276,183 @@ LRESULT CALLBACK ListProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD
     return result;
 }
 
+void SetHot(HWND list, int item) {
+    if (g_hotList == list && g_hotItem == item) return;
+    g_hotList = list;
+    g_hotItem = item;
+    InvalidateRect(list, nullptr, FALSE);
+}
+
+// 結束拖曳（不放下）
+void EndDrag() {
+    const HWND h = g_drag.list;
+    if (!h) return;
+    g_drag = Drag();
+    KillTimer(h, kScrollTimer);
+    if (GetCapture() == h) ReleaseCapture();
+    InvalidateRect(h, nullptr, FALSE);
+}
+
+// 依滑鼠位置更新插入點與自動捲動
+void UpdateDrag() {
+    const HWND h = g_drag.list;
+    RECT client, window;
+    GetClientRect(h, &client);
+    GetWindowRect(h, &window);
+    MapWindowPoints(HWND_DESKTOP, h, reinterpret_cast<POINT*>(&window), 2);
+    const POINT at = g_drag.at;
+    const bool inside = PtInRect(&window, at) != 0;
+    const int count = static_cast<int>(SendMessageW(h, LB_GETCOUNT, 0, 0));
+    const int height = static_cast<int>(SendMessageW(h, LB_GETITEMHEIGHT, 0, 0));
+    const int first = static_cast<int>(SendMessageW(h, LB_GETTOPINDEX, 0, 0));
+    g_drag.insert = inside && height > 0 ? min(count, first + (static_cast<int>(max(0L, at.y)) + height / 2) / height) : -1;
+    // 靠近或超出上下緣時捲動
+    int scroll = 0;
+    if (at.x >= window.left && at.x < window.right) scroll = at.y < S(8) ? -1 : at.y >= client.bottom - S(8) ? 1 : 0;
+    if (scroll != g_drag.scroll) {
+        g_drag.scroll = scroll;
+        if (scroll) SetTimer(h, kScrollTimer, 100, nullptr);
+        else KillTimer(h, kScrollTimer);
+    }
+    SetCursor(LoadCursorW(nullptr, inside ? IDC_SIZENS : IDC_NO));
+    InvalidateRect(h, nullptr, FALSE);
+}
+
+// 拖曳相關訊息；回傳 true 表示已處理
+bool DragMessage(HWND h, UINT m, WPARAM w, LPARAM l, UINT dropMessage, LRESULT& result) {
+    result = 0;
+    const POINT at = { static_cast<short>(LOWORD(l)), static_cast<short>(HIWORD(l)) };
+    switch (m) {
+    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: {
+        // 不交給清單方塊本身，避免按住移動時改變選取項目
+        SetFocus(h);
+        const LRESULT hit = SendMessageW(h, LB_ITEMFROMPOINT, 0, l);
+        if (HIWORD(hit)) return true;
+        const int item = LOWORD(hit);
+        SendMessageW(h, LB_SETCURSEL, static_cast<WPARAM>(item), 0);
+        SendMessageW(GetParent(h), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(h), LBN_SELCHANGE), reinterpret_cast<LPARAM>(h));
+        if (!g_dragLocked) {
+            SetCapture(h);
+            g_drag = Drag();
+            g_drag.list = h;
+            g_drag.from = item;
+            g_drag.start = g_drag.at = at;
+        }
+        InvalidateRect(h, nullptr, FALSE);
+        return true;
+    }
+    case WM_MOUSEMOVE:
+        if (g_drag.list != h) return false;
+        g_drag.at = at;
+        if (!g_drag.active) {
+            const UINT dpi = static_cast<UINT>(g_dpi);
+            if (abs(at.x - g_drag.start.x) < GetSystemMetricsForDpi(SM_CXDRAG, dpi)
+                && abs(at.y - g_drag.start.y) < GetSystemMetricsForDpi(SM_CYDRAG, dpi)) return true;
+            g_drag.active = true;
+            g_hotItem = -1;
+        }
+        UpdateDrag();
+        return true;
+    case WM_LBUTTONUP: {
+        if (g_drag.list != h) return false;
+        if (g_drag.active) {
+            g_drag.at = at;
+            UpdateDrag();
+        }
+        const Drag done = g_drag;
+        EndDrag();
+        if (done.active && done.insert >= 0) {
+            const int to = done.insert > done.from ? done.insert - 1 : done.insert;
+            if (to != done.from) SendMessageW(GetParent(h), dropMessage, static_cast<WPARAM>(done.from), to);
+        }
+        return true;
+    }
+    case WM_TIMER:
+        if (w != kScrollTimer) return false;
+        if (g_drag.list == h) {
+            const int first = static_cast<int>(SendMessageW(h, LB_GETTOPINDEX, 0, 0));
+            SendMessageW(h, LB_SETTOPINDEX, static_cast<WPARAM>(max(0, first + g_drag.scroll)), 0);
+            UpdateDrag();
+        }
+        return true;
+    case WM_GETDLGCODE: {
+        // 拖曳中的 Esc 留給清單，不當成對話框的取消
+        const MSG* msg = reinterpret_cast<const MSG*>(l);
+        if (g_drag.list != h || !msg || msg->message != WM_KEYDOWN || msg->wParam != VK_ESCAPE) return false;
+        result = DefSubclassProc(h, m, w, l) | DLGC_WANTMESSAGE;
+        return true;
+    }
+    case WM_KEYDOWN:
+        if (g_drag.list != h) return false;
+        if (w == VK_ESCAPE) EndDrag();
+        return true;   // 拖曳中不用按鍵改變選取
+    case WM_CAPTURECHANGED: case WM_CANCELMODE: case LB_RESETCONTENT: case WM_NCDESTROY:
+        if (g_drag.list == h) EndDrag();
+        return false;
+    default: return false;
+    }
+}
+
+LRESULT CALLBACK ItemProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR dropMessage) {
+    if (m == WM_NCDESTROY) RemoveWindowSubclass(h, ItemProc, id);
+    LRESULT handled = 0;
+    if (DragMessage(h, m, w, l, static_cast<UINT>(dropMessage), handled)) return handled;
+    if (m == WM_MOUSEMOVE) {
+        const LRESULT at = SendMessageW(h, LB_ITEMFROMPOINT, 0, l);
+        SetHot(h, HIWORD(at) ? -1 : static_cast<int>(LOWORD(at)));
+        TRACKMOUSEEVENT t = { sizeof t, TME_LEAVE, h, 0 };
+        TrackMouseEvent(&t);
+    } else if (m == WM_MOUSELEAVE || m == WM_MOUSEWHEEL || m == WM_VSCROLL || m == LB_RESETCONTENT) {
+        SetHot(h, -1);
+    }
+    const LRESULT result = DefSubclassProc(h, m, w, l);
+    if (m == WM_MOUSEWHEEL && g_drag.list == h && g_drag.active) UpdateDrag();
+    if (m == WM_ENABLE) InvalidateRect(h, nullptr, FALSE);
+    return result;
+}
+
+// 清單項目：一般、懸停、按下／選取、停用
+void DrawListItem(const DRAWITEMSTRUCT* d) {
+    const int w = d->rcItem.right - d->rcItem.left, h = d->rcItem.bottom - d->rcItem.top;
+    Buffer buffer(d->hDC, d->rcItem.left, d->rcItem.top, w, h);
+    const RECT r = { 0, 0, w, h };
+    const bool enabled = !(d->itemState & ODS_DISABLED) && IsWindowEnabled(d->hwndItem);
+    const bool selected = (d->itemState & ODS_SELECTED) != 0;
+    const bool item = d->itemID != static_cast<UINT>(-1);
+    COLORREF face = kCard, ink = enabled ? kText : kDisabledText;
+    if (selected) {
+        if (!enabled) face = kDisabledFace;
+        else if (GetCapture() == d->hwndItem && GetKeyState(VK_LBUTTON) < 0) { face = kAccent; ink = RGB(255, 255, 255); }
+        else face = Tint(kAccent, 85);
+    } else if (enabled && item && g_hotList == d->hwndItem && g_hotItem == static_cast<int>(d->itemID)) face = Tint(kAccent, 93);
+    Fill(buffer.dc(), r, kCard);
+    if (face != kCard) Panel(buffer.dc(), r, S(6), face);
+    if (item) {
+        const LRESULT n = SendMessageW(d->hwndItem, LB_GETTEXTLEN, d->itemID, 0);
+        if (n > 0) {
+            std::wstring t(static_cast<size_t>(n) + 1, L'\0');
+            SendMessageW(d->hwndItem, LB_GETTEXT, d->itemID, reinterpret_cast<LPARAM>(&t[0]));
+            RECT text = r;
+            text.left += S(10);
+            text.right -= S(6);
+            Text(buffer.dc(), t.c_str(), text, ink, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX, BaseFont());
+        }
+    }
+    // 拖曳的插入位置：相鄰兩列邊界上的強調色橫線
+    if (item && g_drag.active && g_drag.list == d->hwndItem) {
+        const int index = static_cast<int>(d->itemID);
+        if (g_drag.insert == index) Fill(buffer.dc(), { S(4), 0, w - S(4), S(2) }, kAccent);
+        if (g_drag.insert == index + 1) Fill(buffer.dc(), { S(4), h - S(2), w - S(4), h }, kAccent);
+    }
+    if ((d->itemState & ODS_FOCUS) && !(d->itemState & ODS_NOFOCUSRECT)) {
+        RECT ring = r;
+        InflateRect(&ring, -S(2), -S(2));
+        SetTextColor(buffer.dc(), RGB(0, 0, 0));
+        SetBkColor(buffer.dc(), RGB(255, 255, 255));
+        DrawFocusRect(buffer.dc(), &ring);
+    }
+}
+
 State* StateOf(HWND h) {
     DWORD_PTR data = 0;
     return GetWindowSubclass(h, ControlProc, kSubId, &data) ? reinterpret_cast<State*>(data) : nullptr;
@@ -356,6 +549,7 @@ void DrawItem(const DRAWITEMSTRUCT* d) {
         if (const State* st = StateOf(d->hwndItem)) Paint(d->hwndItem, d->hDC, *st);
         return;
     }
+    if (d->CtlType == ODT_LISTBOX) { DrawListItem(d); return; }
     if (d->CtlType != ODT_COMBOBOX) return;
     const int w = d->rcItem.right - d->rcItem.left, h = d->rcItem.bottom - d->rcItem.top;
     Buffer buffer(d->hDC, d->rcItem.left, d->rcItem.top, w, h);
@@ -382,6 +576,7 @@ void DrawItem(const DRAWITEMSTRUCT* d) {
 
 void MeasureItem(MEASUREITEMSTRUCT* m) {
     if (m->CtlType == ODT_COMBOBOX) m->itemHeight = static_cast<UINT>(S(28));
+    if (m->CtlType == ODT_LISTBOX) m->itemHeight = static_cast<UINT>(S(24));
 }
 
 void SizeCombo(HWND combo, int height) {
@@ -392,6 +587,13 @@ void SizeCombo(HWND combo, int height) {
     GetWindowRect(combo, &r);
     field += S(height) - static_cast<int>(r.bottom - r.top);   // 扣掉系統邊框，使總高一致
     SendMessageW(combo, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), field);
+}
+
+void TrackList(HWND list, UINT dropMessage) { SetWindowSubclass(list, ItemProc, kItemSubId, dropMessage); }
+
+void LockDrag(bool locked) {
+    g_dragLocked = locked;
+    if (locked) EndDrag();
 }
 
 }  // namespace ui

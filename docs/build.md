@@ -18,7 +18,7 @@ winget install Microsoft.VisualStudio.2022.BuildTools --override "--add Microsof
 | `build.bat lint` | MSVC `/analyze` |
 | `build.bat audit` | 檢查 x64、靜態 CRT、禁止的匯入；匯入清單存 `build\imports.txt` |
 | `build.bat guitest` | 實際操作介面的整合測試（以 `build\guitest_data` 中的執行檔複本進行，不碰 `build\` 的 XML） |
-| `build.bat icon` | 由 `book.svg` 重新產生 `src\app.ico` |
+| `build.bat icon` | 由 `src\logo.webp` 重新產生 `src\app.ico`（需系統 WEBP 解碼器） |
 | `build.bat lunar` | 由 .NET `ChineseLunisolarCalendar` 重新產生 `src\lunar_table.inc` 並逐日比對 |
 
 `build.bat` 會設定 `VSCMD_SKIP_SENDTELEMETRY=1`，避免 Visual Studio 環境指令稿啟動額外的命令殼層。
@@ -77,6 +77,17 @@ build.bat
 3. 建立 GitHub Release，附上 `build\office-calendar_x64.exe` 與 `.sha256`（不得附上 `build\` 中的 XML，內含使用者資料），標籤使用檔案版本號。
 
 ## 更新紀錄
+
+### 第四版（`20261224_110033`）
+
+- 底圖可匯入最多 12 張（多選，依檔名自然順序），在「匯入」頁以滑鼠拖曳或上移、下移調整順序，可移除或全部移除，依清單順序套用 1 月起各月；只有 1 張時套用全部月份
+- 單張上限 20 MB、合計上限 60 MB
+- XML 的 `watermark` 改為多個 `image` 子元素；舊版單張格式可直接載入（新版存檔後舊版程式無法讀取底圖）
+- 命令列 `--watermark` 可重複，最多 12 次
+- 新增第四個頁籤「注意事項」，列出底圖圖檔需求與建議
+- 新增第五個頁籤「版權」；檔案資訊的版權字串改為 `Copyright © 2026 office-calendar`
+- 程式標誌與圖示改用新圖樣（`src\logo.webp`）
+- 視窗最小用戶區高度改為 620
 
 ### 第三版（`20261224_101313`）
 

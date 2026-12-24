@@ -63,24 +63,36 @@ std::string Decode(const std::string& bytes, std::wstring& err) {
 
 }  // namespace
 
-bool LoadImageFile(const std::wstring& path, Watermark& out, std::wstring& err) {
+bool LoadImageFile(const std::wstring& path, WmImage& out, std::wstring& err) {
     WIN32_FILE_ATTRIBUTE_DATA info;
     if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info)) { err = L"找不到圖檔：" + path; return false; }
     if (info.nFileSizeHigh || info.nFileSizeLow > kMaxImageBytes) { err = L"圖檔超過 20 MB"; return false; }
-    std::string bytes;
-    if (!ReadFileAll(path, bytes, err, kMaxImageBytes)) return false;
-    return CheckImage(bytes, out, err);
+    WmImage image;
+    if (!ReadFileAll(path, image.bytes, err, kMaxImageBytes) || !CheckImage(image, err)) return false;
+    image.name = path.substr(path.find_last_of(L"\\/") + 1);
+    out = std::move(image);
+    return true;
 }
 
-bool CheckImage(const std::string& bytes, Watermark& out, std::wstring& err) {
-    if (bytes.empty()) { err = L"圖檔是空的"; return false; }
-    if (bytes.size() > kMaxImageBytes) { err = L"圖檔超過 20 MB"; return false; }
+bool CheckImage(WmImage& image, std::wstring& err) {
+    if (image.bytes.empty()) { err = L"圖檔是空的"; return false; }
+    if (image.bytes.size() > kMaxImageBytes) { err = L"圖檔超過 20 MB"; return false; }
     const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    const std::string mime = Decode(bytes, err);
+    const std::string mime = Decode(image.bytes, err);
     if (SUCCEEDED(com)) CoUninitialize();
     if (mime.empty()) return false;
-    out.bytes = bytes;
-    out.mime = mime;
+    image.mime = mime;
+    return true;
+}
+
+bool AddImage(std::vector<WmImage>& images, const std::wstring& path, std::wstring& err) {
+    if (images.size() >= kMaxImages) { err = L"底圖最多 12 張"; return false; }
+    WmImage image;
+    if (!LoadImageFile(path, image, err)) return false;
+    size_t total = image.bytes.size();
+    for (const WmImage& i : images) total += i.bytes.size();
+    if (total > kMaxTotalImageBytes) { err = L"底圖合計超過 60 MB"; return false; }
+    images.push_back(std::move(image));
     return true;
 }
 
@@ -101,22 +113,31 @@ std::string Base64(const std::string& data) {
     return out;
 }
 
-void ApplyWatermark(std::string& html, const Watermark& wm) {
+void ApplyWatermark(std::string& html, const Watermark& wm, int monthsPerPage) {
     const size_t head = html.find("</head>");
-    if (head == std::string::npos) return;
+    if (head == std::string::npos || wm.images.empty()) return;
     const int opacity = wm.opacity < kOpacityMin ? kOpacityMin : wm.opacity > kOpacityMax ? kOpacityMax : wm.opacity;
     const std::string alpha = std::string("0.") + (opacity < 10 ? "0" : "") + std::to_string(opacity);
-    // 只畫在各月份的日期格線內（不含星期列）並留內距，整張圖完整顯示、不裁切；圖檔在 CSS 中只嵌入一次
+    const bool single = wm.images.size() == 1;
+    const auto url = [](const WmImage& image) { return "url(\"data:" + image.mime + ";base64," + Base64(image.bytes) + "\")"; };
+    // 只畫在各月份的日期格線內（不含星期列）並留內距，整張圖完整顯示、不裁切；每張圖在 CSS 中只嵌入一次
     std::string css = "<style>\r\n"
         ".grid:not(.wk) { position: relative; z-index: 0; }\r\n"
         ".grid:not(.wk)::before { content: \"\"; position: absolute; inset: 4px 6px; z-index: -1; pointer-events: none; "
         "-webkit-print-color-adjust: exact; print-color-adjust: exact; opacity: " + alpha + "; "
-        "background: url(\"data:" + wm.mime + ";base64," + Base64(wm.bytes) + "\") center / "
-        + (wm.stretch ? "100% 100%" : "contain") + " no-repeat; }\r\n"
-        // 日期後方墊半透明白底並加深灰字，確保底圖上仍清楚易讀
-        ".grid div:not(.off):not(.named) { background: rgba(255, 255, 255, .5); }\r\n"
-        ".grid div:not(.named) small { color: #37474f; }\r\n"
-        "</style>";
+        "background: " + (single ? url(wm.images[0]) + " " : std::string()) + "center / "
+        + (wm.stretch ? "100% 100%" : "contain") + " no-repeat; }\r\n";
+    // 多張時第 i 張對應第 i 個月：依版面換算成第幾頁、第幾格；沒有圖的月份不加底圖
+    if (!single) {
+        const size_t per = monthsPerPage > 0 ? static_cast<size_t>(monthsPerPage) : 6;
+        for (size_t i = 0; i < wm.images.size() && i < kMaxImages; i++)
+            css += "article:nth-of-type(" + std::to_string(i / per + 1) + ") section:nth-of-type(" + std::to_string(i % per + 1)
+                   + ") .grid:not(.wk)::before { background-image: " + url(wm.images[i]) + "; }\r\n";
+    }
+    // 日期後方墊半透明白底並加深灰字，確保底圖上仍清楚易讀
+    css += ".grid div:not(.off):not(.named) { background: rgba(255, 255, 255, .5); }\r\n"
+           ".grid div:not(.named) small { color: #37474f; }\r\n"
+           "</style>";
     html.insert(head, css);
 }
 

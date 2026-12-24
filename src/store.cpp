@@ -85,12 +85,14 @@ bool ToXml(const AppData& data, std::string& out, wstring& err) {
     x.End();
 
     x.Start(L"watermark");
-    x.Attr(L"name", s.wmName);
     x.Attr(L"opacity", Num(s.wmOpacity));
     x.Attr(L"stretch", s.wmStretch ? L"1" : L"0");
-    if (!data.wmBytes.empty()) {
-        const std::string b = Base64(data.wmBytes);
+    for (const WmImage& image : data.wmImages) {
+        x.Start(L"image");
+        x.Attr(L"name", image.name);
+        const std::string b = Base64(image.bytes);
         x.Text(wstring(b.begin(), b.end()));
+        x.End();
     }
     x.End();
 
@@ -155,7 +157,9 @@ bool FromXml(const std::string& xml, AppData& data, wstring& err) {
     };
 
     AppData result;
-    wstring csv, base64, element;
+    wstring csv, element;
+    std::vector<std::pair<wstring, wstring>> images;   // 檔名、base64
+    wstring legacyName, legacy;                         // 舊版：單張圖直接存在 watermark 內
     int calendarYear = 0;
     bool root = false, closed = false;
     XmlNodeType type;
@@ -178,10 +182,13 @@ bool FromXml(const std::string& xml, AppData& data, wstring& err) {
                 const int months = number(L"previewMonths", 6, 1, 12);
                 s.previewMonths = ValidPreviewMonths(months) ? months : 6;
             } else if (element == L"watermark") {
-                result.settings.wmName = attr(L"name");
+                legacyName = attr(L"name");
                 result.settings.wmOpacity = number(L"opacity", kOpacityDefault, kOpacityMin, kOpacityMax);
                 result.settings.wmStretch = number(L"stretch", 0, 0, 1) != 0;   // 舊版 cover 屬性忽略，視為置中
                 if (empty) element.clear();
+            } else if (element == L"image") {
+                if (images.size() >= kMaxImages || empty) { err = L"底圖資料錯誤"; return false; }
+                images.emplace_back(attr(L"name"), wstring());
             } else if (element == L"calendar") {
                 calendarYear = number(L"year", 0, 1912, 2100);
                 if (!calendarYear || empty) { err = L"年度資料錯誤"; return false; }
@@ -192,7 +199,10 @@ bool FromXml(const std::string& xml, AppData& data, wstring& err) {
             }
         } else if (type == XmlNodeType_Text && element == L"watermark") {
             if (FAILED(r->GetValue(&p, &n)) || !p) return false;
-            base64.append(p, n);
+            legacy.append(p, n);
+        } else if (type == XmlNodeType_Text && element == L"image") {
+            if (images.empty() || FAILED(r->GetValue(&p, &n)) || !p) return false;
+            images.back().second.append(p, n);
         } else if (type == XmlNodeType_EndElement) {
             if (FAILED(r->GetLocalName(&p, &n)) || !p) return false;
             const wstring name(p, n);
@@ -208,8 +218,13 @@ bool FromXml(const std::string& xml, AppData& data, wstring& err) {
         }
     }
     if (hr != S_FALSE || !root || !closed) return false;
-    if (!Base64Decode(base64, result.wmBytes)) { err = L"底圖資料錯誤"; return false; }
-    if (result.wmBytes.empty()) result.settings.wmName.clear();
+    if (images.empty() && !legacy.empty()) images.emplace_back(legacyName, std::move(legacy));
+    for (const auto& item : images) {
+        WmImage image;
+        image.name = item.first;
+        if (!Base64Decode(item.second, image.bytes) || image.bytes.empty()) { err = L"底圖資料錯誤"; return false; }
+        result.wmImages.push_back(std::move(image));
+    }
     data = std::move(result);
     err.clear();
     return true;

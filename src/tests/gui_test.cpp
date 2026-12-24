@@ -31,7 +31,10 @@ static const wchar_t* const kClass = L"OfficeCalendar_Main";
 static const int ID_TAB = 100, ID_YEAR = 110, ID_IMPORT = 111, ID_PV_PREV = 160, ID_PV_NEXT = 161, ID_PV_VIEW = 162, ID_PV_MODE = 163;
 static const int ID_OUTDIR = 112, ID_EXP_HTML = 114, ID_EXP_PDF = 115, ID_PREVIEW = 116, ID_TOTALS = 118, ID_EXP_PNG = 119, ID_EXP_YEAR = 120;
 static const int ID_WM_IMPORT = 170, ID_WM_REMOVE = 171, ID_WM_NAME = 172, ID_WM_OPACITY = 173, ID_WM_FIT = 174, ID_DATAPATH = 175;
-static const int kTabImport = 0, kTabPreview = 1, kTabExport = 2;
+static const int ID_WM_LIST = 176, ID_WM_UP = 177, ID_WM_DOWN = 178, ID_WM_CLEAR = 179;
+static const int ID_NOTE_FIRST = 180, ID_NOTE_LAST = 186, ID_ABOUT_FIRST = 187, ID_ABOUT_LAST = 191;
+static const int ID_ABOUT_LOGO = 200, ID_ABOUT_NAME = 201, ID_ABOUT_VERSION = 202, ID_ABOUT_COPY = 203;
+static const int kTabImport = 0, kTabPreview = 1, kTabExport = 2, kTabNotes = 3, kTabAbout = 4;
 
 static int g_fail = 0, g_pass = 0;
 static void Check(bool ok, const char* what) {
@@ -164,6 +167,37 @@ static bool ShotIcon(const wstring& path) {
     return ok;
 }
 
+// EXE 內的圖示含 16–256 各尺寸，且為 src\logo.webp 的圖樣（上方橘色帶、下緣藍色框）
+static void TestIcon() {
+    HMODULE m = LoadLibraryExW(g_exe.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+    if (!m) { Check(false, "load exe resources"); return; }
+    std::vector<int> sizes;
+    HRSRC res = FindResourceW(m, MAKEINTRESOURCEW(1), reinterpret_cast<LPCWSTR>(RT_GROUP_ICON));
+    const HGLOBAL loaded = res ? LoadResource(m, res) : nullptr;
+    const BYTE* group = loaded ? static_cast<const BYTE*>(LockResource(loaded)) : nullptr;
+    if (group)
+        for (int i = 0; i < group[4]; i++) sizes.push_back(group[6 + 14 * i] ? group[6 + 14 * i] : 256);
+    Check(sizes == std::vector<int>{ 16, 20, 24, 32, 40, 48, 64, 128, 256 }, "icon holds sizes 16 to 256");
+    HICON icon = static_cast<HICON>(LoadImageW(m, MAKEINTRESOURCEW(1), IMAGE_ICON, 256, 256, 0));
+    bool orange = false, blue = false;
+    if (icon) {
+        HDC screen = GetDC(nullptr), dc = CreateCompatibleDC(screen);
+        HBITMAP bm = CreateCompatibleBitmap(screen, 256, 256);
+        HGDIOBJ old = SelectObject(dc, bm);
+        DrawIconEx(dc, 0, 0, icon, 256, 256, 0, nullptr, DI_NORMAL);
+        const COLORREF a = GetPixel(dc, 72, 64), b = GetPixel(dc, 128, 238);
+        orange = GetRValue(a) > 200 && GetGValue(a) > 80 && GetGValue(a) < 200 && GetBValue(a) < 130;
+        blue = GetBValue(b) > 130 && GetRValue(b) < 90;
+        SelectObject(dc, old);
+        DeleteObject(bm);
+        DeleteDC(dc);
+        ReleaseDC(nullptr, screen);
+        DestroyIcon(icon);
+    }
+    Check(orange && blue, "icon shows the new logo");
+    FreeLibrary(m);
+}
+
 static bool IsStamp(const wchar_t* s) {
     if (wcslen(s) != 15) return false;
     for (int i = 0; i < 15; i++)
@@ -182,6 +216,10 @@ static void TestVersion() {
         if (good) printf("  version = %ls\n", static_cast<wchar_t*>(p));
         Check(good, "VERSIONINFO string is YYYYMMDD_HHMMSS");
     }
+    void* owner = nullptr;
+    UINT length = 0;
+    Check(ok && VerQueryValueW(data.data(), L"\\StringFileInfo\\040404B0\\LegalCopyright", &owner, &length) && owner
+          && !wcscmp(static_cast<wchar_t*>(owner), L"Copyright © 2026 office-calendar"), "VERSIONINFO copyright line");
 }
 
 static const wchar_t* const kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -313,6 +351,398 @@ static bool IsA4Png(const std::string& s) {
 
 static void Close(HWND w) { PostMessageW(w, WM_CLOSE, 0, 0); }
 
+static std::vector<wstring> Rows(HWND w) {
+    const HWND list = GetDlgItem(w, ID_WM_LIST);
+    std::vector<wstring> rows;
+    const LRESULT n = SendMessageW(list, LB_GETCOUNT, 0, 0);
+    for (LRESULT i = 0; i < n; i++) {
+        wchar_t t[512] = L"";
+        SendMessageW(list, LB_GETTEXT, static_cast<WPARAM>(i), reinterpret_cast<LPARAM>(t));
+        rows.push_back(t);
+    }
+    return rows;
+}
+
+static void Pick(HWND w, int index) {
+    SendMessageW(GetDlgItem(w, ID_WM_LIST), LB_SETCURSEL, static_cast<WPARAM>(index), 0);
+    SendMessageW(w, WM_COMMAND, MAKEWPARAM(ID_WM_LIST, LBN_SELCHANGE), reinterpret_cast<LPARAM>(GetDlgItem(w, ID_WM_LIST)));
+}
+
+static bool Enabled(HWND w, int id) { return IsWindowEnabled(GetDlgItem(w, id)) != 0; }
+// 上移、下移、移除、全部移除的啟用狀態
+static bool Buttons(HWND w, bool up, bool down, bool remove, bool clear) {
+    return Enabled(w, ID_WM_UP) == up && Enabled(w, ID_WM_DOWN) == down && Enabled(w, ID_WM_REMOVE) == remove && Enabled(w, ID_WM_CLEAR) == clear;
+}
+
+static void Command(HWND w, int id) { SendMessageW(w, WM_COMMAND, id, 0); }
+static bool XmlOrder(const wstring& xml, std::initializer_list<const char*> names);
+static void WaitIdle(HWND w);
+
+// 清單中第 row 列（依目前捲動位置）上下緣之間 percent% 處的座標
+static LPARAM ListPoint(HWND w, int row, int percent, int x = 40) {
+    const HWND list = GetDlgItem(w, ID_WM_LIST);
+    const int height = static_cast<int>(SendMessageW(list, LB_GETITEMHEIGHT, 0, 0));
+    const int top = static_cast<int>(SendMessageW(list, LB_GETTOPINDEX, 0, 0));
+    return MAKELPARAM(x, (row - top) * height + height * percent / 100);
+}
+static void Mouse(HWND w, UINT message, LPARAM at) { SendMessageW(GetDlgItem(w, ID_WM_LIST), message, message == WM_LBUTTONUP ? 0 : MK_LBUTTON, at); }
+// 按住第 row 列拖到 to 後放開
+static void DragRow(HWND w, int row, LPARAM to) {
+    Mouse(w, WM_LBUTTONDOWN, ListPoint(w, row, 50));
+    Mouse(w, WM_MOUSEMOVE, to);
+    Mouse(w, WM_LBUTTONUP, to);
+}
+static int ListSel(HWND w) { return static_cast<int>(SendMessageW(GetDlgItem(w, ID_WM_LIST), LB_GETCURSEL, 0, 0)); }
+
+// 三張（m1、m2、m10）的滑鼠拖曳排序與各種取消；結束時順序與開始相同
+static void TestDrag(HWND w, const wstring& build, const wstring& root, const wstring& xml) {
+    const std::initializer_list<const char*> start = { "m1.png", "m2.png", "m10.png" };
+    DragRow(w, 0, ListPoint(w, 2, 80));
+    Check(XmlOrder(xml, { "m2.png", "m10.png", "m1.png" }) && ListSel(w) == 2
+          && Rows(w) == std::vector<wstring>{ L"1 月　m2.png", L"2 月　m10.png", L"3 月　m1.png" }, "drag first row to the end: months follow, stays selected");
+    DragRow(w, 2, ListPoint(w, 0, 20));
+    Check(XmlOrder(xml, start) && ListSel(w) == 0, "drag last row to the top");
+
+    Mouse(w, WM_LBUTTONDOWN, ListPoint(w, 1, 50));
+    Mouse(w, WM_MOUSEMOVE, ListPoint(w, 1, 56));
+    Mouse(w, WM_LBUTTONUP, ListPoint(w, 1, 56));
+    Check(XmlOrder(xml, start) && ListSel(w) == 1 && Buttons(w, true, true, true, true), "movement below the drag threshold only selects");
+
+    Mouse(w, WM_LBUTTONDOWN, ListPoint(w, 0, 50));
+    Mouse(w, WM_MOUSEMOVE, ListPoint(w, 2, 80));
+    Check(Shot(w, build + L"\\shot_wm_drag.png"), "PrintWindow during drag (insertion line)");
+    PostMessageW(GetDlgItem(w, ID_WM_LIST), WM_KEYDOWN, VK_ESCAPE, 0x00010001);   // 經訊息迴圈的 IsDialogMessage
+    Sleep(300);
+    Mouse(w, WM_LBUTTONUP, ListPoint(w, 2, 80));
+    Check(XmlOrder(xml, start), "Esc cancels the drag");
+
+    DragRow(w, 0, ListPoint(w, 2, 80, -60));
+    Check(XmlOrder(xml, start), "drop outside the list cancels");
+
+    Mouse(w, WM_LBUTTONDOWN, ListPoint(w, 0, 50));
+    Mouse(w, WM_MOUSEMOVE, ListPoint(w, 2, 80));
+    SendMessageW(GetDlgItem(w, ID_WM_LIST), WM_CANCELMODE, 0, 0);
+    Mouse(w, WM_LBUTTONUP, ListPoint(w, 2, 80));
+    Check(XmlOrder(xml, start), "losing capture cancels the drag");
+
+    // 匯出進行中不可拖曳
+    const wstring busy = root + L"\\busy";
+    SendMessageW(GetDlgItem(w, ID_OUTDIR), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(busy.c_str()));
+    Command(w, ID_EXP_PDF);
+    const bool running = !Enabled(w, ID_WM_IMPORT);
+    DragRow(w, 0, ListPoint(w, 2, 80));
+    Check(running && !Enabled(w, ID_WM_IMPORT) && XmlOrder(xml, start), "no drag while exporting");
+    WaitIdle(w);
+}
+
+// 12 張時拖過清單下緣會自動捲動，放下後排到最後；再拖回原位
+static void TestDragScroll(HWND w, const wstring& xml) {
+    const HWND list = GetDlgItem(w, ID_WM_LIST);
+    RECT before;
+    GetWindowRect(w, &before);
+    SetWindowPos(w, nullptr, 0, 0, 800, 600, SWP_NOMOVE | SWP_NOZORDER);
+    SendMessageW(list, LB_SETTOPINDEX, 0, 0);
+    RECT client;
+    GetClientRect(list, &client);
+    Mouse(w, WM_LBUTTONDOWN, ListPoint(w, 0, 50));
+    Mouse(w, WM_MOUSEMOVE, MAKELPARAM(40, client.bottom + 30));
+    Sleep(2500);
+    const int top = static_cast<int>(SendMessageW(list, LB_GETTOPINDEX, 0, 0));
+    printf("  list top index after auto-scroll = %d\n", top);
+    Check(top > 0, "dragging past the bottom scrolls the list");
+    Mouse(w, WM_MOUSEMOVE, ListPoint(w, 11, 80));
+    Sleep(1000);
+    Mouse(w, WM_LBUTTONUP, ListPoint(w, 11, 80));
+    Check(XmlOrder(xml, { "2.png", "3.png", "4.png", "5.png", "6.png", "7.png", "8.png", "9.png", "10.png", "11.png", "12.png", "1.png" }) && ListSel(w) == 11,
+          "drag to the end of 12 images");
+    Mouse(w, WM_LBUTTONDOWN, ListPoint(w, 11, 50));
+    Mouse(w, WM_MOUSEMOVE, MAKELPARAM(40, -30));
+    Sleep(2500);
+    Check(SendMessageW(list, LB_GETTOPINDEX, 0, 0) == 0, "dragging past the top scrolls back");
+    Mouse(w, WM_MOUSEMOVE, ListPoint(w, 0, 20));
+    Mouse(w, WM_LBUTTONUP, ListPoint(w, 0, 20));
+    Check(XmlOrder(xml, { "1.png", "2.png", "3.png", "4.png", "5.png", "6.png", "7.png", "8.png", "9.png", "10.png", "11.png", "12.png" }) && ListSel(w) == 0,
+          "drag back to the top restores the order");
+    SetWindowPos(w, nullptr, 0, 0, before.right - before.left, before.bottom - before.top, SWP_NOMOVE | SWP_NOZORDER);
+}
+
+// XML 中底圖的檔名依序為 names
+static bool XmlOrder(const wstring& xml, std::initializer_list<const char*> names) {
+    const std::string s = ReadAll(xml);
+    std::vector<std::string> found;
+    for (size_t p = s.find("<image name=\""); p != std::string::npos; p = s.find("<image name=\"", p + 1))
+        found.push_back(s.substr(p + 13, s.find('"', p + 13) - p - 13));
+    return found == std::vector<std::string>(names.begin(), names.end());
+}
+
+// HTML 中第 1、2、… 個月樣式依序嵌入 files 的內容
+static std::string Base64(const std::string& data) {
+    static const char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    for (size_t i = 0; i < data.size(); i += 3) {
+        const size_t n = data.size() - i;
+        unsigned v = static_cast<unsigned char>(data[i]) << 16;
+        if (n > 1) v |= static_cast<unsigned>(static_cast<unsigned char>(data[i + 1])) << 8;
+        if (n > 2) v |= static_cast<unsigned char>(data[i + 2]);
+        out += table[(v >> 18) & 63];
+        out += table[(v >> 12) & 63];
+        out += n > 1 ? table[(v >> 6) & 63] : '=';
+        out += n > 2 ? table[v & 63] : '=';
+    }
+    return out;
+}
+static bool HtmlOrder(const std::string& html, const std::vector<wstring>& files) {
+    for (size_t i = 0; i < files.size(); i++) {
+        const std::string rule = "article:nth-of-type(" + std::to_string(i / 6 + 1) + ") section:nth-of-type(" + std::to_string(i % 6 + 1)
+                                 + ") .grid:not(.wk)::before { background-image: url(\"data:image/png;base64," + Base64(ReadAll(files[i])) + "\"); }";
+        if (html.find(rule) == std::string::npos) return false;
+    }
+    return true;
+}
+
+static bool SaveBitmapPng(Gdiplus::Bitmap& bmp, const wstring& path) {
+    UINT n = 0, size = 0;
+    Gdiplus::GetImageEncodersSize(&n, &size);
+    std::vector<BYTE> buf(size);
+    Gdiplus::ImageCodecInfo* info = reinterpret_cast<Gdiplus::ImageCodecInfo*>(buf.data());
+    Gdiplus::GetImageEncoders(n, size, info);
+    for (UINT i = 0; i < n; i++)
+        if (!wcscmp(info[i].MimeType, L"image/png")) return bmp.Save(path.c_str(), &info[i].Clsid) == Gdiplus::Ok;
+    return false;
+}
+
+// 12 個月各自的底圖顏色（不與行事曆本身的色彩相近）
+static const BYTE kColor[12][3] = { { 255, 0, 0 }, { 0, 255, 0 }, { 0, 0, 255 }, { 255, 255, 0 }, { 255, 0, 255 }, { 0, 255, 255 },
+                                    { 255, 128, 0 }, { 128, 0, 255 }, { 0, 128, 0 }, { 128, 128, 0 }, { 0, 128, 255 }, { 0, 0, 128 } };
+
+static bool MakeSolid(const wstring& path, const BYTE (&c)[3]) {
+    Gdiplus::Bitmap bmp(64, 64, PixelFormat24bppRGB);
+    {
+        Gdiplus::Graphics g(&bmp);
+        g.Clear(Gdiplus::Color(255, c[0], c[1], c[2]));
+    }
+    return SaveBitmapPng(bmp, path);
+}
+
+// 隨機雜訊圖：幾乎無法壓縮
+static bool MakeNoise(const wstring& path, int side, unsigned seed) {
+    Gdiplus::Bitmap bmp(side, side, PixelFormat24bppRGB);
+    Gdiplus::BitmapData data;
+    Gdiplus::Rect all(0, 0, side, side);
+    if (bmp.LockBits(&all, Gdiplus::ImageLockModeWrite, PixelFormat24bppRGB, &data) != Gdiplus::Ok) return false;
+    for (int y = 0; y < side; y++) {
+        BYTE* row = static_cast<BYTE*>(data.Scan0) + static_cast<ptrdiff_t>(y) * data.Stride;
+        for (int x = 0; x < side * 3; x++) {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            row[x] = static_cast<BYTE>(seed >> 8);
+        }
+    }
+    bmp.UnlockBits(&data);
+    return SaveBitmapPng(bmp, path);
+}
+
+struct Spot { int count = 0, left = 1 << 30, top = 1 << 30, right = 0, bottom = 0; };
+
+// 擷取預覽區，找出各月底圖顏色（不透明度 60% 疊在白底上）的像素範圍
+static bool Colours(HWND w, Spot (&spot)[12], int& width, int& height) {
+    Sleep(500);
+    RECT wr, view;
+    GetWindowRect(w, &wr);
+    GetWindowRect(GetDlgItem(w, ID_PV_VIEW), &view);
+    const int ww = wr.right - wr.left, wh = wr.bottom - wr.top;
+    width = view.right - view.left;
+    height = view.bottom - view.top;
+    HDC screen = GetDC(nullptr), dc = CreateCompatibleDC(screen);
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+    bi.bmiHeader.biWidth = ww;
+    bi.bmiHeader.biHeight = -wh;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    void* bits = nullptr;
+    HBITMAP bm = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    bool ok = bm != nullptr;
+    if (ok) {
+        HGDIOBJ old = SelectObject(dc, bm);
+        ok = PrintWindow(w, dc, 2 /* PW_RENDERFULLCONTENT */) != 0;
+        GdiFlush();
+        const DWORD* px = static_cast<const DWORD*>(bits);
+        for (Spot& s : spot) s = Spot();
+        std::vector<int> hit(static_cast<size_t>(width) * height, -1);
+        for (int y = 0; ok && y < height; y++)
+            for (int x = 0; x < width; x++) {
+                const int sx = view.left - wr.left + x, sy = view.top - wr.top + y;
+                if (sx < 0 || sy < 0 || sx >= ww || sy >= wh) continue;
+                const DWORD v = px[static_cast<size_t>(sy) * ww + sx];
+                const int rgb[3] = { static_cast<int>(v >> 16 & 255), static_cast<int>(v >> 8 & 255), static_cast<int>(v & 255) };
+                for (int i = 0; i < 12; i++) {
+                    bool match = true;
+                    for (int k = 0; k < 3; k++) match = match && abs(rgb[k] - (kColor[i][k] * 6 + 255 * 4) / 10) <= 14;
+                    if (match) hit[static_cast<size_t>(y) * width + x] = i;
+                }
+            }
+        // 只計 3x3 全為同色的像素，排除色塊邊緣反鋸齒產生的混色
+        for (int y = 1; ok && y + 1 < height; y++)
+            for (int x = 1; x + 1 < width; x++) {
+                const int i = hit[static_cast<size_t>(y) * width + x];
+                bool solid = i >= 0;
+                for (int dy = -1; solid && dy <= 1; dy++)
+                    for (int dx = -1; solid && dx <= 1; dx++) solid = hit[static_cast<size_t>(y + dy) * width + (x + dx)] == i;
+                if (!solid) continue;
+                Spot& s = spot[i];
+                s.count++;
+                s.left = std::min(s.left, x);
+                s.top = std::min(s.top, y);
+                s.right = std::max(s.right, x);
+                s.bottom = std::max(s.bottom, y);
+            }
+        SelectObject(dc, old);
+        DeleteObject(bm);
+    }
+    DeleteDC(dc);
+    ReleaseDC(nullptr, screen);
+    return ok;
+}
+
+// 一頁 per 個月、第一個月為 first（0 起）：有圖的月份（共 images 張）各在自己的格子出現自己的顏色，其他顏色不出現
+static bool MonthColours(HWND w, int per, int first, int images) {
+    Spot spot[12];
+    int width = 0, height = 0;
+    if (!Colours(w, spot, width, height)) return false;
+    const int cols = per == 1 ? 1 : per == 12 ? 4 : 3, rows = per == 12 ? 3 : per == 6 ? 2 : 1;
+    const int kEnough = 30;
+    bool ok = true;
+    for (int i = 0; i < 12; i++) {
+        const bool expected = i >= first && i < first + per && i < images;
+        const Spot& s = spot[i];
+        if ((s.count >= kEnough) != expected) { printf("  month %d: %d pixels, expected %s\n", i + 1, s.count, expected ? "some" : "none"); ok = false; }
+        else if (expected && (s.right - s.left >= width / cols || s.bottom - s.top >= height / rows)) { printf("  month %d colour is not confined to one month\n", i + 1); ok = false; }
+    }
+    // 版面順序：由左而右、由上而下
+    for (int i = first; ok && i < first + per && i < images; i++) {
+        const int at = i - first;
+        if (at % cols && spot[i].left <= spot[i - 1].right) { printf("  month %d not right of previous\n", i + 1); ok = false; }
+        if (at >= cols && spot[i].top <= spot[i - cols].bottom) { printf("  month %d not below the month above\n", i + 1); ok = false; }
+    }
+    return ok;
+}
+
+// 目前版面逐頁檢查後回到第一頁
+static void CheckLayout(HWND w, const wstring& build, int mode, int images) {
+    const int per = mode == 0 ? 1 : mode == 1 ? 3 : mode == 2 ? 6 : 12;
+    const wchar_t* const marker[4] = { L"2027 1 月", L"第 1 季", L"上半年", L"全年" };
+    Select(w, ID_PV_MODE, mode);
+    Check(WaitView(w, marker[mode], 180000), "layout ready for colour check");
+    bool ok = true;
+    for (int first = 0; first < 12; first += per) {
+        ok = MonthColours(w, per, first, images) && ok;
+        if (first == 0) Shot(w, build + L"\\shot_months" + std::to_wstring(per) + L"_" + std::to_wstring(images) + L".png");
+        if (first + per < 12) Command(w, ID_PV_NEXT);
+    }
+    for (int first = per; first < 12; first += per) Command(w, ID_PV_PREV);
+    printf("  layout %d with %d images\n", per, images);
+    Check(ok, "each month shows its own image colour");
+}
+
+// 12 張純色圖檔：匯入後在四種版面逐月檢查；只匯入 3 張時 4–12 月沒有底圖
+static void TestMonthColours(const wstring& root, const wstring& build, const wstring& csv) {
+    const wstring dir = root + L"\\colour";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    std::wstring all, three;
+    for (int i = 0; i < 12; i++) {
+        const wstring file = dir + L"\\" + std::to_wstring(i + 1) + L".png";
+        Check(MakeSolid(file, kColor[i]), "solid image created");
+        all += L"\"" + file + L"\" ";
+        if (i < 3) three += L"\"" + file + L"\" ";
+    }
+    Proc p = Launch(L"");
+    HWND w = FindTop(p.pid, kClass, 15000);
+    if (!w) { Check(false, "main window for colour check"); return; }
+    for (int i = 0; !IsWindowVisible(w) && i < 50; i++) Sleep(100);
+    WaitView(w, L"行事曆預覽 2027", 90000);
+    Command(w, ID_WM_CLEAR);
+    Select(w, ID_WM_OPACITY, 11);   // 60%
+    Select(w, ID_WM_FIT, 1);
+    const int count[2] = { 3, 12 };
+    for (int round = 0; round < 2; round++) {
+        Command(w, ID_WM_CLEAR);
+        Tab(w, kTabImport);
+        OpenFile(p, w, ID_WM_IMPORT, round == 0 ? three : all);
+        for (int i = 0; i < 100 && static_cast<int>(Rows(w).size()) != count[round]; i++) Sleep(200);
+        Check(static_cast<int>(Rows(w).size()) == count[round] && CtlText(w, ID_WM_NAME) == (round == 0 ? L"3 張，依序套用 1–3 月" : L"12 張，依序套用 1–12 月"),
+              "solid images imported");
+        if (round == 1) {
+            const std::vector<wstring> rows = Rows(w);
+            Check(rows.size() == 12 && rows[1] == L"2 月　2.png" && rows[9] == L"10 月　10.png" && rows[11] == L"12 月　12.png", "12 images in natural order");
+            Pick(w, 0);
+            Shot(w, build + L"\\shot_import_12.png");
+            RECT before;
+            GetWindowRect(w, &before);
+            SetWindowPos(w, nullptr, 0, 0, 800, 600, SWP_NOMOVE | SWP_NOZORDER);
+            Shot(w, build + L"\\shot_import_12_800x600.png");
+            SetWindowPos(w, nullptr, 0, 0, before.right - before.left, before.bottom - before.top, SWP_NOMOVE | SWP_NOZORDER);
+            // 十三張（已有十二張再加一張）拒絕且清單不變
+            OpenFile(p, w, ID_WM_IMPORT, dir + L"\\1.png");
+            Sleep(1000);
+            HWND box = FindTop(p.pid, L"#32770", 10000);
+            Check(box && AllText(box).find(L"底圖最多 12 張") != wstring::npos && AllText(box).find(L"1.png") != wstring::npos, "13th image rejected with file name");
+            if (box) { PostMessageW(box, WM_COMMAND, IDOK, 0); PostMessageW(box, WM_COMMAND, IDCANCEL, 0); }
+            Sleep(500);
+            Check(Rows(w).size() == 12, "rejected import keeps 12");
+            TestDragScroll(w, dir + L"\\..\\測試 程式\\日曆測試.xml");
+        }
+        Tab(w, kTabPreview);
+        for (int mode = 0; mode < 4; mode++) CheckLayout(w, build, mode, count[round]);
+    }
+    Command(w, ID_WM_CLEAR);
+    Check(Rows(w).empty() && CtlText(w, ID_WM_NAME) == L"未設定底圖" && XmlOrder(dir + L"\\..\\測試 程式\\日曆測試.xml", {}), "clear all");
+    Select(w, ID_PV_MODE, 2);
+    WaitView(w, L"上半年", 90000);
+    Close(w);
+    Check(Exited(p, 90000), "colour run exits");
+
+    // 命令列：兩張依序套用；13 張拒絕
+    const wstring two = root + L"\\cli_two", many = root + L"\\cli_13";
+    Proc ok = Launch(L"--export \"" + csv + L"\" \"" + two + L"\" --watermark \"" + dir + L"\\2.png\" --watermark \"" + dir + L"\\1.png\"");
+    DWORD code = 99;
+    Check(Exited(ok, 180000) && GetExitCodeProcess(ok.h, &code) && code == 0, "command line with two watermarks exits 0");
+    Check(HtmlOrder(ReadAll(two + L"\\116年行事曆.html"), { dir + L"\\2.png", dir + L"\\1.png" }), "command line keeps argument order");
+    std::wstring args = L"--export \"" + csv + L"\" \"" + many + L"\"";
+    for (int i = 0; i < 13; i++) args += L" --watermark \"" + dir + L"\\1.png\"";
+    Proc bad = Launch(args);
+    code = 99;
+    Check(Exited(bad, 60000) && GetExitCodeProcess(bad.h, &code) && code == 2 && !Exists(many), "command line with 13 watermarks exits 2");
+}
+
+// 接近合計上限的 12 張大型雜訊圖：匯出必須成功且 PDF 含圖片
+static void TestStress(const wstring& root, const wstring& csv) {
+    const wstring dir = root + L"\\noise", out = root + L"\\noise_out";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    std::wstring args = L"--export \"" + csv + L"\" \"" + out + L"\"";
+    unsigned long long total = 0;
+    for (int i = 0; i < 12; i++) {
+        const wstring file = dir + L"\\" + std::to_wstring(i + 1) + L".png";
+        MakeNoise(file, 1320, 0x9E3779B9u + i * 7919u);
+        total += ReadAll(file).size();
+        args += L" --watermark \"" + file + L"\"";
+    }
+    printf("  noise images total %llu bytes (limit %u)\n", total, 60u * 1024 * 1024);
+    Check(total > 58u * 1024 * 1024 && total <= 60u * 1024 * 1024, "noise images near the total limit");
+    const ULONGLONG t0 = GetTickCount64();
+    Proc p = Launch(args);
+    DWORD code = 99;
+    Check(Exited(p, 300000) && GetExitCodeProcess(p.h, &code) && code == 0, "large export exits 0");
+    printf("  large export took %llu ms\n", GetTickCount64() - t0);
+    const std::string pdf = ReadAll(out + L"\\116年行事曆.pdf");
+    size_t images = 0;
+    for (size_t at = pdf.find("/Subtype /Image"); at != std::string::npos; at = pdf.find("/Subtype /Image", at + 1)) images++;
+    printf("  pdf %zu bytes, %zu image objects\n", pdf.size(), images);
+    Check(pdf.compare(0, 5, "%PDF-") == 0 && images >= 12 && pdf.size() > 10u * 1024 * 1024, "large PDF contains the images");
+    Check(IsA4Png(ReadAll(out + L"\\116年行事曆_1.png")) && IsA4Png(ReadAll(out + L"\\116年行事曆_2.png")), "large PNG pages written");
+}
+
 // 擷取視窗中由 at（螢幕座標）往下的一排像素
 static std::vector<COLORREF> Sample(HWND w, POINT at) {
     Sleep(400);
@@ -405,13 +835,53 @@ static void TestStates(const Proc& p, HWND w, const wstring& build) {
 }
 
 static void ShotPages(HWND w, const wstring& build, const wstring& suffix) {
-    const wchar_t* const name[3] = { L"import", L"preview", L"export" };
-    for (int i = 0; i < 3; i++) {
+    const wchar_t* const name[5] = { L"import", L"preview", L"export", L"notes", L"about" };
+    for (int i = 0; i < 5; i++) {
         Tab(w, i);
         Check(Shot(w, build + L"\\shot_" + name[i] + suffix + L".png"), "PrintWindow page at another size");
     }
     Tab(w, kTabImport);
 }
+
+// 控制項完整位於視窗用戶區內
+static bool Inside(HWND w, int id) {
+    RECT client, r;
+    GetClientRect(w, &client);
+    GetWindowRect(GetDlgItem(w, id), &r);
+    MapWindowPoints(HWND_DESKTOP, w, reinterpret_cast<POINT*>(&r), 2);
+    return r.left >= 0 && r.top >= 0 && r.right <= client.right && r.bottom <= client.bottom;
+}
+
+// 頁籤上每一行內文都在視窗內，且以介面字型量得的寬度不超過控制項
+static bool TextFits(HWND w, int tab, int first, int last) {
+    Tab(w, tab);
+    const int dpi = static_cast<int>(GetDpiForWindow(w));
+    RECT probe = {};
+    GetWindowRect(GetDlgItem(w, ID_NOTE_FIRST), &probe);
+    const int scale = probe.bottom - probe.top;   // 行高 24（96 DPI）；模擬 DPI 時以控制項實際高度換算
+    HDC dc = GetDC(nullptr);
+    HFONT font = CreateFontW(-MulDiv(14, scale, 24), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft JhengHei UI");
+    HGDIOBJ old = SelectObject(dc, font);
+    bool ok = scale > 0 && dpi > 0;
+    for (int id = first; id <= last; id++) {
+        const wstring text = CtlText(w, id);
+        SIZE size = {};
+        GetTextExtentPoint32W(dc, text.c_str(), static_cast<int>(text.size()), &size);
+        RECT r = {};
+        GetWindowRect(GetDlgItem(w, id), &r);
+        const bool fits = !text.empty() && IsWindowVisible(GetDlgItem(w, id)) && Inside(w, id) && size.cx <= r.right - r.left;
+        if (!fits) printf("  note %d: text %ld px, control %ld px\n", id, size.cx, r.right - r.left);
+        ok = ok && fits;
+    }
+    SelectObject(dc, old);
+    DeleteObject(font);
+    ReleaseDC(nullptr, dc);
+    Tab(w, kTabImport);
+    return ok;
+}
+
+static bool NotesFit(HWND w) { return TextFits(w, kTabNotes, ID_NOTE_FIRST, ID_NOTE_LAST); }
+static bool AboutFits(HWND w) { return TextFits(w, kTabAbout, ID_ABOUT_FIRST, ID_ABOUT_LAST); }
 
 // 縮小視窗與改用 144 DPI（150%）時的版面
 static void TestSizes(HWND w, const wstring& build) {
@@ -419,6 +889,7 @@ static void TestSizes(HWND w, const wstring& build) {
     GetWindowRect(w, &before);
     const int width = before.right - before.left, height = before.bottom - before.top;
     SetWindowPos(w, nullptr, 0, 0, 800, 600, SWP_NOMOVE | SWP_NOZORDER);
+    Check(NotesFit(w) && AboutFits(w), "800x600: notes and copyright readable without clipping");
     ShotPages(w, build, L"_800x600");
     SetWindowPos(w, nullptr, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER);
 
@@ -433,6 +904,7 @@ static void TestSizes(HWND w, const wstring& build) {
     GetWindowRect(GetDlgItem(w, ID_IMPORT), &button);
     GetWindowRect(w, &now);
     Check(EqualRect(&now, &suggested) && button.right - button.left == 180 && button.bottom - button.top == 54, "144 DPI: window and controls rescaled");
+    Check(NotesFit(w) && AboutFits(w), "144 DPI: notes and copyright readable without clipping");
     ShotPages(w, build, L"_dpi144");
     RECT restore = before;
     SendMessageTimeoutW(w, WM_DPICHANGED, MAKEWPARAM(dpi, dpi), reinterpret_cast<LPARAM>(&restore), SMTO_ABORTIFHUNG, 10000, &result);
@@ -465,6 +937,7 @@ int wmain(int argc, wchar_t** argv) {
     wstring oldRun = RunValue(&hadRun);
 
     TestVersion();
+    TestIcon();
     Check(ShotIcon(build + L"\\shot_icon.png"), "EXE icon rendered to PNG");
 
     // 舊版資料不轉入（沒有 XML 時為空白），損毀的資料檔保留
@@ -481,7 +954,7 @@ int wmain(int argc, wchar_t** argv) {
         if (w) {
             Check(WaitView(w, L"尚未匯入 CSV", 30000), "legacy files ignored: preview is empty");
             Check(SendMessageW(GetDlgItem(w, ID_YEAR), CB_GETCOUNT, 0, 0) == 0 && CtlText(w, ID_TOTALS).find(L"尚未匯入") != wstring::npos, "no year and no totals");
-            Check(CtlText(w, ID_WM_NAME) == L"（未設定底圖）", "no watermark");
+            Check(CtlText(w, ID_WM_NAME) == L"未設定底圖" && Rows(w).empty(), "no watermark");
             Close(w);
         } else Check(false, "main window with legacy files");
         Check(Exited(p, 90000), "empty run exits");
@@ -555,8 +1028,9 @@ int wmain(int argc, wchar_t** argv) {
             Check(ReadAll(xml).find("previewMonths=\"12\"") != std::string::npos, "view choice saved in XML");
             Select(w, ID_PV_MODE, 2);
             Check(WaitView(w, L"上半年", 90000), "back to 6-month layout");
-            Check(SendMessageW(GetDlgItem(w, ID_TAB), TCM_GETITEMCOUNT, 0, 0) == 3, "three tabs: import, preview, export");
-            const std::initializer_list<int> importIds = { ID_YEAR, ID_IMPORT, ID_TOTALS, ID_WM_IMPORT, ID_WM_REMOVE, ID_WM_NAME, ID_WM_OPACITY, ID_WM_FIT, ID_DATAPATH };
+            Check(SendMessageW(GetDlgItem(w, ID_TAB), TCM_GETITEMCOUNT, 0, 0) == 5, "five tabs: import, preview, export, notes, copyright");
+            const std::initializer_list<int> importIds = { ID_YEAR, ID_IMPORT, ID_TOTALS, ID_WM_IMPORT, ID_WM_REMOVE, ID_WM_NAME, ID_WM_OPACITY, ID_WM_FIT, ID_DATAPATH,
+                                                              ID_WM_LIST, ID_WM_UP, ID_WM_DOWN, ID_WM_CLEAR };
             const std::initializer_list<int> exportIds = { ID_EXP_YEAR, ID_OUTDIR, ID_EXP_PNG, ID_EXP_HTML, ID_EXP_PDF, ID_PREVIEW };
             const std::initializer_list<int> viewIds = { ID_PV_MODE, ID_PV_PREV, ID_PV_NEXT, ID_PV_VIEW };
             Tab(w, kTabImport);
@@ -570,6 +1044,34 @@ int wmain(int argc, wchar_t** argv) {
             Check(Shot(w, build + L"\\shot_export.png"), "PrintWindow export tab");
             Tab(w, kTabPreview);
             Check(Shown(w, viewIds, true) && Shown(w, importIds, false) && Shown(w, exportIds, false), "preview tab shows only preview controls");
+            {
+                Tab(w, kTabNotes);
+                const std::initializer_list<int> noteIds = { 180, 181, 182, 183, 184, 185, 186 };
+                Check(Shown(w, noteIds, true) && Shown(w, importIds, false) && Shown(w, exportIds, false) && Shown(w, viewIds, false), "notes tab shows only notes");
+                wstring text;
+                for (int id : noteIds) text += CtlText(w, id) + L"\n";
+                bool all = true;
+                for (const wchar_t* part : { L"WEBP 需系統解碼器", L"依檔案內容判斷", L"20 MB", L"5,000 萬", L"16,384", L"最多 12 張", L"60 MB", L"1.4:1", L"1400×1000",
+                                             L"透明背景", L"節日的紅色格", L"拉伸填滿", L"不裁切" })
+                    all = all && text.find(part) != wstring::npos;
+                Check(all && NotesFit(w), "notes tab lists the image requirements");
+                Tab(w, kTabNotes);
+                Check(Shot(w, build + L"\\shot_notes.png"), "PrintWindow notes tab");
+                const std::initializer_list<int> aboutIds = { 187, 188, 189, 190, 191, ID_ABOUT_LOGO, ID_ABOUT_NAME, ID_ABOUT_VERSION, ID_ABOUT_COPY };
+                Tab(w, kTabAbout);
+                Check(Shown(w, aboutIds, true) && Shown(w, noteIds, false) && Shown(w, importIds, false), "copyright tab shows only copyright");
+                wstring about = CtlText(w, ID_ABOUT_NAME) + CtlText(w, ID_ABOUT_VERSION) + CtlText(w, ID_ABOUT_COPY);
+                for (int id = ID_ABOUT_FIRST; id <= ID_ABOUT_LAST; id++) about += CtlText(w, id);
+                bool listed = true;
+                for (const wchar_t* part : { L"辦公日曆表產生器", L"版本 20", L"Copyright © 2026 office-calendar", L"版權所有", L"未使用第三方函式庫",
+                                             L"Microsoft Edge", L"匯入的 CSV", L"官方公告" })
+                    listed = listed && about.find(part) != wstring::npos;
+                Check(listed && AboutFits(w), "copyright tab content");
+                Tab(w, kTabAbout);
+                Check(Shot(w, build + L"\\shot_about.png"), "PrintWindow copyright tab");
+                Tab(w, kTabImport);
+                Check(Shown(w, noteIds, false) && Shown(w, aboutIds, false), "notes and copyright hidden on import tab");
+            }
 
             // 無底圖的 PNG 匯出：只產生兩個檔案
             Tab(w, kTabExport);
@@ -592,12 +1094,12 @@ int wmain(int argc, wchar_t** argv) {
             Check(box && AllText(box).find(L"無法解碼") != wstring::npos, "non-image file rejected with message");
             if (box) { PostMessageW(box, WM_COMMAND, IDOK, 0); PostMessageW(box, WM_COMMAND, IDCANCEL, 0); }
             Sleep(500);
-            Check(ReadAll(xml).find("name=\"\"") != std::string::npos, "rejected image not stored");
+            Check(ReadAll(xml).find("<image") == std::string::npos && Rows(w).empty() && Buttons(w, false, false, false, false), "rejected image not stored");
             OpenFile(p, w, ID_WM_IMPORT, image);
             Sleep(1500);
-            Check(ReadAll(xml).find("name=\"wm.png\"") != std::string::npos, "watermark stored in XML");
+            Check(XmlOrder(xml, { "wm.png" }), "watermark stored in XML");
             Sleep(500);
-            Check(CtlText(w, ID_WM_NAME) == L"wm.png", "watermark file name shown");
+            Check(CtlText(w, ID_WM_NAME) == L"1 張，套用全部月份" && Rows(w) == std::vector<wstring>{ L"全部月份　wm.png" }, "single watermark listed for all months");
             SendMessageW(GetDlgItem(w, ID_WM_OPACITY), CB_SETCURSEL, 5, 0);   // 30%
             SendMessageW(w, WM_COMMAND, MAKEWPARAM(ID_WM_OPACITY, CBN_SELCHANGE), reinterpret_cast<LPARAM>(GetDlgItem(w, ID_WM_OPACITY)));
             Check(CtlText(w, ID_WM_FIT) == L"置中", "fit mode defaults to contain");
@@ -622,6 +1124,63 @@ int wmain(int argc, wchar_t** argv) {
             const std::string marked1 = ReadAll(pngWm + L"\\116年行事曆_1.png"), marked2 = ReadAll(pngWm + L"\\116年行事曆_2.png");
             Check(IsA4Png(marked1) && IsA4Png(marked2) && marked1 != marked2 && Files(pngWm).size() == 2, "PNG export with watermark creates two files");
             Check(marked1 != ReadAll(root + L"\\png\\116年行事曆_1.png") && marked2 != ReadAll(root + L"\\png\\116年行事曆_2.png"), "watermark changes both PNG pages");
+            // 多選匯入、排序、移除
+            {
+                Tab(w, kTabImport);
+                Pick(w, 0);
+                Check(Buttons(w, false, false, true, true), "one image: only remove buttons enabled");
+                Command(w, ID_WM_REMOVE);
+                Check(Rows(w).empty() && XmlOrder(xml, {}), "remove selected image");
+                const wstring multi = root + L"\\multi";
+                CreateDirectoryW(multi.c_str(), nullptr);
+                const wstring m1 = multi + L"\\m1.png", m2 = multi + L"\\m2.png", m10 = multi + L"\\m10.png";
+                Check(MakeSolid(m1, kColor[0]) && MakeSolid(m2, kColor[1]) && MakeSolid(m10, kColor[2]), "multi images created");
+                // 其中一個不是圖檔：整批不加入
+                const wstring broken = multi + L"\\zz.png";
+                CopyFileW(csv.c_str(), broken.c_str(), FALSE);
+                OpenFile(p, w, ID_WM_IMPORT, L"\"" + m1 + L"\" \"" + broken + L"\"");
+                Sleep(1000);
+                HWND fail = FindTop(p.pid, L"#32770", 10000);
+                Check(fail && AllText(fail).find(L"zz.png") != wstring::npos && AllText(fail).find(L"無法解碼") != wstring::npos, "batch failure names the file");
+                if (fail) { PostMessageW(fail, WM_COMMAND, IDOK, 0); PostMessageW(fail, WM_COMMAND, IDCANCEL, 0); }
+                Sleep(500);
+                Check(Rows(w).empty() && XmlOrder(xml, {}), "failed batch adds nothing");
+                OpenFile(p, w, ID_WM_IMPORT, L"\"" + m10 + L"\" \"" + m2 + L"\" \"" + m1 + L"\"");
+                for (int i = 0; i < 50 && Rows(w).size() != 3; i++) Sleep(200);
+                Check(Rows(w) == std::vector<wstring>{ L"1 月　m1.png", L"2 月　m2.png", L"3 月　m10.png" }, "multi-import sorted by file name");
+                Check(XmlOrder(xml, { "m1.png", "m2.png", "m10.png" }) && CtlText(w, ID_WM_NAME) == L"3 張，依序套用 1–3 月", "multi-import saved");
+                Pick(w, 0);
+                Check(Buttons(w, false, true, true, true), "first row: cannot move up");
+                Pick(w, 2);
+                Check(Buttons(w, true, false, true, true), "last row: cannot move down");
+                Command(w, ID_WM_UP);
+                Check(XmlOrder(xml, { "m1.png", "m10.png", "m2.png" }) && SendMessageW(GetDlgItem(w, ID_WM_LIST), LB_GETCURSEL, 0, 0) == 1
+                      && Buttons(w, true, true, true, true), "move up keeps selection");
+                Command(w, ID_WM_DOWN);
+                Command(w, ID_WM_UP);
+                Check(Rows(w) == std::vector<wstring>{ L"1 月　m1.png", L"2 月　m10.png", L"3 月　m2.png" }, "move down and up");
+                Command(w, ID_WM_DOWN);   // 回到 m1、m2、m10
+                TestDrag(w, build, root, xml);
+                Pick(w, 2);
+                Command(w, ID_WM_UP);
+                Check(Shot(w, build + L"\\shot_wm_list.png"), "PrintWindow image list");
+                Pick(w, 0);
+                Command(w, ID_WM_REMOVE);
+                Check(XmlOrder(xml, { "m10.png", "m2.png" }), "remove first image");
+                Tab(w, kTabExport);
+                const wstring order = root + L"\\order";
+                SendMessageW(GetDlgItem(w, ID_OUTDIR), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(order.c_str()));
+                Command(w, ID_EXP_HTML);
+                WaitIdle(w);
+                Check(HtmlOrder(ReadAll(order + L"\\116年行事曆.html"), { m10, m2 }), "exported HTML follows list order");
+                // 還原為單張，供後續重新啟動檢查
+                Tab(w, kTabImport);
+                Command(w, ID_WM_CLEAR);
+                Check(Rows(w).empty() && Buttons(w, false, false, false, false) && XmlOrder(xml, {}), "remove all");
+                OpenFile(p, w, ID_WM_IMPORT, image);
+                for (int i = 0; i < 50 && Rows(w).size() != 1; i++) Sleep(200);
+                Check(XmlOrder(xml, { "wm.png" }), "single image re-imported");
+            }
             Tab(w, kTabPreview);
             Check(WaitView(w, L"行事曆預覽 2027", 90000), "preview refreshed with watermark");
             Check(Shot(w, build + L"\\shot_wm_preview.png"), "PrintWindow preview with watermark");
@@ -651,7 +1210,7 @@ int wmain(int argc, wchar_t** argv) {
             Check(WaitView(w, L"行事曆預覽 2027", 60000), "preview rendered on startup");
             Check(CtlText(w, ID_PV_MODE) == L"3 個月" && ViewText(w).find(L"第 1 季") != wstring::npos, "view choice persists after restart");
             Select(w, ID_PV_MODE, 2);
-            Check(CtlText(w, ID_WM_NAME) == L"wm.png" && CtlText(w, ID_WM_OPACITY) == L"30%" && CtlText(w, ID_WM_FIT) == L"拉伸填滿", "watermark settings persist after restart");
+            Check(Rows(w) == std::vector<wstring>{ L"全部月份　wm.png" } && CtlText(w, ID_WM_OPACITY) == L"30%" && CtlText(w, ID_WM_FIT) == L"拉伸填滿", "watermark settings persist after restart");
 
             // 重複執行：提醒、喚醒原視窗、不碰資料檔；命令列匯出不受影響
             {
@@ -691,9 +1250,10 @@ int wmain(int argc, wchar_t** argv) {
         HWND w = FindTop(p.pid, kClass, 15000);
         if (w) {
             WaitView(w, L"行事曆預覽 2027", 90000);
+            Pick(w, 0);
             PostMessageW(w, WM_COMMAND, ID_WM_REMOVE, 0);
             Sleep(1000);
-            Check(ReadAll(xml).find("name=\"wm.png\"") == std::string::npos && CtlText(w, ID_WM_NAME) == L"（未設定底圖）", "remove watermark");
+            Check(XmlOrder(xml, {}) && CtlText(w, ID_WM_NAME) == L"未設定底圖", "remove watermark");
             const wstring clean = root + L"\\clean";
             SendMessageW(GetDlgItem(w, ID_OUTDIR), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(clean.c_str()));
             PostMessageW(w, WM_COMMAND, ID_EXP_HTML, 0);
@@ -720,6 +1280,9 @@ int wmain(int argc, wchar_t** argv) {
         Check(Exited(p, 60000) && GetExitCodeProcess(p.h, &code) && code == 3, "command line without Edge exits 3");
         Check(Files(noEdge).size() == 1 && Exists(noEdge + L"\\116年行事曆.html"), "command line without Edge writes HTML only");
     }
+
+    TestMonthColours(root, build, csv);
+    TestStress(root, csv);
 
     // 缺少 Edge 的提示
     {

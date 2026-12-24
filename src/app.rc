@@ -18,7 +18,7 @@ BEGIN
       VALUE "FileDescription", "辦公日曆表產生器"
       VALUE "FileVersion", VER_STR
       VALUE "InternalName", "office-calendar_x64"
-      VALUE "LegalCopyright", "office-calendar"
+      VALUE "LegalCopyright", "Copyright © 2026 office-calendar"
       VALUE "OriginalFilename", "office-calendar_x64.exe"
       VALUE "ProductName", "office-calendar"
       VALUE "ProductVersion", VER_STR

@@ -449,7 +449,7 @@ bool RenderHtml(const Calendar& cal, std::string& html, std::wstring& warning, s
     }
     html = Utf8(crlf);
 #ifndef _M_CEE
-    if (wm) ApplyWatermark(html, *wm);
+    if (wm) ApplyWatermark(html, *wm, monthsPerPage);
 #else
     static_cast<void>(wm);   // 農曆檢查工具（C++/CLI）不需要底圖
 #endif

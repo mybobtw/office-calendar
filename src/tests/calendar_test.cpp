@@ -1,6 +1,7 @@
 // 核心邏輯測試。用法：calendar_test <src\tests\data 資料夾>
 #include <windows.h>
 #include <objbase.h>
+#include <psapi.h>
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <stdio.h>
@@ -87,6 +88,68 @@ static bool WriteImage(const std::wstring& path, const GUID& container) {
         && SUCCEEDED(encoder->Commit());
 }
 
+static size_t Count(const std::string& s, const std::string& part) {
+    size_t n = 0;
+    for (size_t p = s.find(part); p != std::string::npos; p = s.find(part, p + 1)) n++;
+    return n;
+}
+
+// n 張內容互不相同的假圖（只供 CSS 與儲存測試，不解碼）
+static oc::Watermark Fake(size_t n) {
+    oc::Watermark wm;
+    for (size_t i = 0; i < n; i++)
+        wm.images.push_back({ std::to_wstring(i + 1) + L".png", "image-" + std::to_string(i + 1) + ";", "image/png" });
+    return wm;
+}
+
+// 多張底圖：第 m 個月的樣式放第 m 張圖，每張只嵌入一次
+static void TestMonths(const oc::Calendar& cal) {
+    std::wstring err, warning;
+    for (size_t count : { size_t(1), size_t(3), size_t(12) })
+        for (int per : { 1, 3, 6, 12 }) {
+            const oc::Watermark wm = Fake(count);
+            std::string html;
+            CHECK(oc::RenderHtml(cal, html, warning, err, &wm, per), "render with images");
+            if (count == 1) {
+                CHECK(Count(html, "nth-of-type") == 0 && Count(html, "background-image") == 0
+                      && Count(html, "url(\"data:image/png;base64," + oc::Base64(wm.images[0].bytes) + "\") center / contain no-repeat;") == 1,
+                      "single image applies to every month");
+                continue;
+            }
+            bool mapped = true;
+            for (size_t i = 0; i < count; i++) {
+                const std::string rule = "article:nth-of-type(" + std::to_string(i / per + 1) + ") section:nth-of-type(" + std::to_string(i % per + 1)
+                                         + ") .grid:not(.wk)::before { background-image: url(\"data:image/png;base64," + oc::Base64(wm.images[i].bytes) + "\"); }";
+                if (Count(html, rule) != 1 || Count(html, oc::Base64(wm.images[i].bytes)) != 1) mapped = false;
+            }
+            CHECK(mapped, "month m holds image m, each embedded once");
+            CHECK(Count(html, "background-image") == count && Count(html, "url(") == count, "one rule per image, none for other months");
+        }
+}
+
+// 張數與合計大小上限（以補零放大的 PNG 模擬大圖）
+static void TestLimits(const std::string& png, const std::wstring& base) {
+    std::wstring err;
+    const std::wstring tiny = base + L".small", big = base + L".big";
+    std::string large = png;
+    large.resize(oc::kMaxImageBytes, '\0');
+    CHECK(oc::AtomicWrite(tiny, png, err) && oc::AtomicWrite(big, large, err), "write limit images");
+
+    std::vector<oc::WmImage> images;
+    for (int i = 0; i < 12; i++) CHECK(oc::AddImage(images, tiny, err), "add image");
+    CHECK(images.size() == 12 && images[0].mime == "image/png" && images[0].name == tiny.substr(tiny.find_last_of(L'\\') + 1), "12 images with name and MIME");
+    CHECK(!oc::AddImage(images, tiny, err) && err == L"底圖最多 12 張" && images.size() == 12, "13th image rejected");
+
+    images.clear();
+    for (int i = 0; i < 3; i++) CHECK(oc::AddImage(images, big, err), "add 20 MB image up to total limit");
+    CHECK(!oc::AddImage(images, tiny, err) && err == L"底圖合計超過 60 MB" && images.size() == 3, "over total rejected");
+
+    oc::WmImage kept = { L"keep", "k", "m" };
+    CHECK(!oc::LoadImageFile(base + L".none", kept, err) && kept.name == L"keep" && kept.bytes == "k" && kept.mime == "m", "failed load leaves target");
+    DeleteFileW(tiny.c_str());
+    DeleteFileW(big.c_str());
+}
+
 static void TestWatermark(const oc::Calendar& cal, const std::string& golden) {
     wchar_t temp[MAX_PATH + 1];
     GetTempPathW(MAX_PATH + 1, temp);
@@ -98,16 +161,17 @@ static void TestWatermark(const oc::Calendar& cal, const std::string& golden) {
     CHECK(SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)), "COM");
     std::string png;
     for (auto& k : kinds) {
-        oc::Watermark wm;
+        oc::WmImage wm;
         const std::wstring path = base + L".img";   // 副檔名不影響判定
         CHECK(WriteImage(path, k.container), "write test image");
         CHECK(oc::LoadImageFile(path, wm, err) && wm.mime == k.mime, "decode image and detect MIME");
         if (wm.mime == "image/png") png = wm.bytes;
         DeleteFileW(path.c_str());
     }
+    TestLimits(png, base);
     CoUninitialize();
 
-    oc::Watermark wm;
+    oc::WmImage wm;
     const std::wstring path = base + L".bad";
     CHECK(!oc::LoadImageFile(path, wm, err), "missing image rejected");
     CHECK(oc::AtomicWrite(path, "not an image", err) && !oc::LoadImageFile(path, wm, err) && err.find(L"無法解碼") != std::wstring::npos, "text file rejected");
@@ -124,8 +188,8 @@ static void TestWatermark(const oc::Calendar& cal, const std::string& golden) {
     std::string plain, marked;
     CHECK(oc::RenderHtml(cal, plain, warning, err, nullptr) && plain == golden, "no watermark keeps golden bytes");
     oc::Watermark mark;
-    mark.bytes = png;
-    mark.mime = "image/png";
+    CHECK(oc::RenderHtml(cal, marked, warning, err, &mark) && marked == golden, "empty image list keeps golden bytes");
+    mark.images.push_back({ L"a.png", png, "image/png" });
     CHECK(oc::RenderHtml(cal, marked, warning, err, &mark) && marked.find("data:image/png;base64," + oc::Base64(png)) != std::string::npos, "data URI embedded");
     CHECK(marked.find("opacity: 0.15;") != std::string::npos && marked.find("center / contain") != std::string::npos
           && marked.find("inset: 4px 6px;") != std::string::npos, "default opacity, contain, inner margin");
@@ -154,19 +218,20 @@ static void TestStore(const oc::Calendar& cal, const std::wstring& dataDir) {
     oc::AppData a, b;
     a.settings.outDir = L"D:\\匯出 & <資料>\"夾";
     a.settings.year = 2027;
-    a.settings.wmName = L"底圖.png";
     a.settings.wmOpacity = 25;
     a.settings.wmStretch = true;
     a.settings.previewMonths = 12;
-    a.wmBytes.assign("\x00\x01\xFF\xFE測試", 10);
+    a.wmImages = { { L"底圖.png", std::string("\x00\x01\xFF\xFE測試", 10), "" }, { L"二 & <2>.jpg", "second", "" }, { L"1.gif", "third", "" } };
     a.calendars[2027] = cal;
     a.calendars[2027].days[1].name = L"多行\n\"引號\",<&>";
     std::wstring err, message;
     CHECK(oc::SaveData(xml, a, err), "save xml");
     CHECK(oc::LoadData(xml, b, message) == oc::LoadState::Loaded && message.empty(), "load xml");
-    CHECK(b.settings.outDir == a.settings.outDir && b.settings.year == 2027 && b.settings.wmName == a.settings.wmName
+    CHECK(b.settings.outDir == a.settings.outDir && b.settings.year == 2027
           && b.settings.wmOpacity == 25 && b.settings.wmStretch && b.settings.previewMonths == 12, "settings round-trip");
-    CHECK(b.wmBytes == a.wmBytes, "watermark bytes round-trip");
+    bool same = b.wmImages.size() == a.wmImages.size();
+    for (size_t i = 0; same && i < a.wmImages.size(); i++) same = b.wmImages[i].name == a.wmImages[i].name && b.wmImages[i].bytes == a.wmImages[i].bytes;
+    CHECK(same, "watermark images round-trip in order");
     CHECK(b.calendars.size() == 1 && b.calendars[2027].days.size() == 365 && b.calendars[2027].days[1].name == a.calendars[2027].days[1].name
           && b.calendars[2027].work == cal.work && b.calendars[2027].off == cal.off, "calendar round-trip");
     std::string bytes;
@@ -179,7 +244,45 @@ static void TestStore(const oc::Calendar& cal, const std::wstring& dataDir) {
         CHECK(pos != std::string::npos, "stretch attribute written");
         if (pos != std::string::npos) old.replace(pos, 11, "cover=\"1\"");
         oc::AppData c;
-        CHECK(oc::FromXml(old, c, err) && !c.settings.wmStretch && c.settings.wmName == a.settings.wmName, "old fill value loads as contain");
+        CHECK(oc::FromXml(old, c, err) && !c.settings.wmStretch && c.wmImages.size() == 3, "old fill value loads as contain");
+    }
+
+    // 舊版單張底圖格式、錯誤內容與張數上限
+    {
+        const auto doc = [](const std::string& inner) { return "<officeCalendar version=\"1\">" + inner + "</officeCalendar>"; };
+        oc::AppData c;
+        CHECK(oc::FromXml(doc("<watermark name=\"old.png\" opacity=\"25\" stretch=\"0\" cover=\"1\">Zm9v</watermark>"), c, err)
+              && c.wmImages.size() == 1 && c.wmImages[0].name == L"old.png" && c.wmImages[0].bytes == "foo" && c.settings.wmOpacity == 25 && !c.settings.wmStretch,
+              "legacy single image loads as one");
+        CHECK(oc::FromXml(doc("<watermark name=\"\" opacity=\"15\" stretch=\"0\"/>"), c, err) && c.wmImages.empty(), "legacy empty watermark");
+        CHECK(!oc::FromXml(doc("<watermark><image name=\"a\">!!!</image></watermark>"), c, err) && err == L"底圖資料錯誤", "bad base64 rejected");
+        CHECK(!oc::FromXml(doc("<watermark><image name=\"a\"/></watermark>"), c, err) && err == L"底圖資料錯誤", "empty image rejected");
+        std::string twelve;
+        for (int i = 0; i < 12; i++) twelve += "<image name=\"a\">Zm9v</image>";
+        CHECK(oc::FromXml(doc("<watermark>" + twelve + "</watermark>"), c, err) && c.wmImages.size() == 12, "12 images load");
+        CHECK(!oc::FromXml(doc("<watermark>" + twelve + "<image name=\"a\">Zm9v</image></watermark>"), c, err) && err == L"底圖資料錯誤", "13 images rejected");
+    }
+
+    // 合計上限的資料量：存檔後可再讀回，且小於 XML 上限
+    {
+        oc::AppData big, c;
+        for (int i = 0; i < 12; i++) big.wmImages.push_back({ std::to_wstring(i + 1) + L".png", std::string(5 * 1024 * 1024, static_cast<char>(i + 1)), "" });
+        const std::wstring path = root + L"\\big.xml";
+        const ULONGLONG t0 = GetTickCount64();
+        CHECK(oc::SaveData(path, big, err), "save 12 x 5 MB");
+        const ULONGLONG t1 = GetTickCount64();
+        CHECK(oc::LoadData(path, c, message) == oc::LoadState::Loaded, "load 12 x 5 MB");
+        const ULONGLONG t2 = GetTickCount64();
+        bool equal = c.wmImages.size() == 12;
+        for (size_t i = 0; equal && i < 12; i++) equal = c.wmImages[i].bytes == big.wmImages[i].bytes;
+        CHECK(equal, "12 x 5 MB round-trip");
+        WIN32_FILE_ATTRIBUTE_DATA info = {};
+        CHECK(GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info) && !info.nFileSizeHigh && info.nFileSizeLow < 256u * 1024 * 1024, "XML below 256 MB");
+        PROCESS_MEMORY_COUNTERS memory = {};
+        K32GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof memory);
+        printf("12 x 5 MB: xml %lu bytes, save %llu ms, load %llu ms, peak working set %zu MB\n",
+               info.nFileSizeLow, t1 - t0, t2 - t1, static_cast<size_t>(memory.PeakWorkingSetSize >> 20));
+        DeleteFileW(path.c_str());
     }
 
     // 損毀與不安全內容：保留原檔
@@ -201,7 +304,7 @@ static void TestStore(const oc::Calendar& cal, const std::wstring& dataDir) {
     CHECK(oc::ReadFileAll(dataDir + L"\\2027.csv", csv, err) && oc::AtomicWrite(legacy + L"\\csv\\2027.csv", csv, err), "legacy csv");
     CHECK(oc::AtomicWrite(legacy + L"\\settings.ini", std::string("[main]\r\nyear=2027\r\n"), err), "legacy ini");
     CHECK(oc::LoadData(xml, b, message) == oc::LoadState::New && message.empty() && b.calendars.empty() && b.settings.year == 0
-          && b.settings.outDir.empty() && b.wmBytes.empty(), "no xml loads empty despite legacy files");
+          && b.settings.outDir.empty() && b.wmImages.empty(), "no xml loads empty despite legacy files");
     CHECK(oc::FileExists(legacy + L"\\csv\\2027.csv") && oc::FileExists(legacy + L"\\settings.ini"), "legacy files left alone");
 
     for (const std::wstring& f : { xml + L".bad", xml + L".bad2", legacy + L"\\csv\\2027.csv", legacy + L"\\settings.ini" }) DeleteFileW(f.c_str());
@@ -238,10 +341,10 @@ int wmain(int argc, wchar_t** argv) {
         CHECK(articles == static_cast<size_t>(12 / months) && sections == 12, "pages per layout");
         CHECK(months == 6 ? page == golden : page != golden, "only 6-month layout equals golden");
     }
+    TestMonths(cal);
     {
         oc::Watermark mark;
-        mark.bytes = "x";
-        mark.mime = "image/png";
+        mark.images.push_back({ L"x.png", "x", "image/png" });
         std::string page;
         CHECK(oc::RenderHtml(cal, page, warning, err, &mark, 12) && page.find("data:image/png;base64,eA==") != std::string::npos
               && page.find("repeat(4, 1fr)") != std::string::npos, "layout keeps watermark");
