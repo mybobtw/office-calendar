@@ -54,6 +54,7 @@ enum {
 };
 const int kResBobLogo = 2;   // app.rc 的 bobtw-logo.png
 const wchar_t* const kSiteUrl = L"https://web.ija.one";
+const wchar_t* const kDataUrl = L"https://data.gov.tw/dataset/14718";
 const wchar_t* const kProjectUrl = L"https://github.com/mybobtw";
 
 const COLORREF kBlue = ui::kAccent, kGreen = RGB(16, 137, 62), kOrange = RGB(202, 80, 16),
@@ -62,7 +63,7 @@ const wchar_t* const kTabName[5] = { L"匯入", L"預覽", L"匯出", L"注意�
 enum { kPageImport, kPagePreview, kPageExport, kPageNotes, kPageAbout };
 const wchar_t* const kCopyright = L"Copyright © 2026 office-calendar";   // 與 app.rc 的 LegalCopyright 一致
 // 注意事項與版權頁的文字卡片；上限數字須與 watermark.h、watermark.cpp 的常數一致
-struct NoteCard { int page, y, h; const wchar_t* title; const wchar_t* lines[3]; };
+struct NoteCard { int page, y, h; const wchar_t* title; const wchar_t* lines[5]; };
 const NoteCard kNoteCards[] = {
     { kPageNotes, 136, 128, L"底圖圖檔需求",
       { L"• 支援 PNG、JPG、BMP、GIF、WEBP（WEBP 需系統解碼器），依檔案內容判斷",
@@ -74,11 +75,13 @@ const NoteCard kNoteCards[] = {
         L"• 圖案置中、顏色不宜太深（節日的紅色格會蓋住底圖）" } },
     { kPageNotes, 416, 80, L"顯示方式",
       { L"• 「置中」維持比例，「拉伸填滿」會變形；兩者都不裁切", nullptr, nullptr } },
-    { kPageAbout, 234, 90, L"聲明",
+    { kPageAbout, 234, 80, L"聲明",
       { L"僅使用 Windows 內建元件，未使用第三方函式庫",
-        L"外部相依：Microsoft Edge（Microsoft Edge 為 Microsoft 的商標）", nullptr } },
-    { kPageAbout, 330, 114, L"資料說明",
-      { L"假日資料來源：政府資料開放平臺（https://data.gov.tw/）",
+        L"外部相依：Microsoft Edge（Microsoft Edge 為 Microsoft 的商標）" } },
+    { kPageAbout, 320, 146, L"資料說明",
+      { L"行事曆 CSV 資料：「中華民國政府行政機關辦公日曆表」，版權屬中華民國政府",
+        L"由行政院人事行政總處提供與維護；授權方式：政府資料開放授權條款－第1版",
+        L"來源：政府資料開放平臺 <a href=\"https://data.gov.tw/dataset/14718\">https://data.gov.tw/dataset/14718</a>",
         L"請自行下載 CSV 後匯入；本程式不會連網下載",
         L"農曆與節氣由程式計算，正式使用前請與官方公告核對" } },
 };
@@ -104,6 +107,7 @@ struct JobResult {
 
 HINSTANCE g_inst;
 HWND g_wnd, g_tab;
+HWND g_dataLink;   // 版權頁的資料來源連結
 oc::AppData g_data;
 oc::Settings& g_set = g_data.settings;
 wstring g_dataDir, g_dataPath, g_exePath, g_edgeOverride, g_notice;
@@ -183,6 +187,10 @@ HWND Make(int page, const wchar_t* cls, const wchar_t* text, DWORD style, int x,
     SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(ui::BaseFont()), TRUE);
     g_ctl.push_back({ c, page, x, y, w, h, flags });
     return c;
+}
+// 可用鍵盤操作的連結。連結控制項的文字靠上，往下移使其與一般文字行對齊
+HWND Link(int page, const wchar_t* t, int x, int y, int w, int id, unsigned flags = 0) {
+    return Make(page, WC_LINK, t, WS_TABSTOP, x, y + 2, w, 19, id, flags);
 }
 HWND Static(int page, const wchar_t* t, int x, int y, int w, int h, int id = 0, DWORD style = 0, unsigned flags = 0, HFONT font = nullptr) {
     HWND c = Make(page, L"STATIC", t, SS_LEFT | style, x, y, w, h, id, flags);
@@ -794,7 +802,7 @@ LRESULT CALLBACK ViewProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 struct Card { int page, y, h; };
 const Card kCards[] = {
     { -1, 12, 64 },                                                                       // 標題
-    { kPageAbout, 136, 92 }, { kPageAbout, 450, 130 },                                    // 版權：程式資訊、作者與授權
+    { kPageAbout, 136, 92 }, { kPageAbout, 472, 104 },                                    // 版權：程式資訊、作者與授權
     { kPageImport, 136, 132 }, { kPageImport, 280, -92 }, { kPageImport, -80, 40 },       // 行事曆資料、底圖、資料檔
     { kPagePreview, 136, 60 },                                                            // 預覽工具列
     { kPageExport, 136, 132 }, { kPageExport, 280, 136 }                                  // 匯出設定、匯出動作
@@ -822,7 +830,7 @@ void PaintMain(HWND h, HDC target) {
             ui::Panel(dc, card, ui::S(10), ui::kCard, ui::kLine, ui::S(1));
         }
     if (g_page == kPageAbout) {    // 作者卡片右下角的標誌（原圖 206×256）
-        const RECT logo = { r.right - ui::S(118), ui::S(460), r.right - ui::S(28), ui::S(572) };
+        const RECT logo = { r.right - ui::S(118), ui::S(476), r.right - ui::S(28), ui::S(572) };
         ui::DrawPng(dc, g_inst, kResBobLogo, logo);
     }
     if (g_page == kPageImport) {   // 底圖清單的外框
@@ -933,12 +941,14 @@ void BuildUi() {
     int line = ID_NOTE_LINE;
     for (const NoteCard& c : kNoteCards) {
         const bool compact = c.page == kPageAbout;   // 版權頁卡片較多，間距縮小
-        Static(c.page, c.title, 32, c.y + (compact ? 8 : 10), 200, 24, 0, 0, 0, ui::HeadingFont());
-        int y = c.y + (compact ? 36 : 44);
+        Static(c.page, c.title, 32, c.y + (compact ? 6 : 10), 200, 24, 0, 0, 0, ui::HeadingFont());
+        int y = c.y + (compact ? 30 : 44);
+        const int step = compact ? 22 : 24;
         for (const wchar_t* text : c.lines) {
             if (!text) break;
-            Static(c.page, text, 32, y, 32, 24, line++, SS_NOPREFIX | SS_ENDELLIPSIS, kStretch);
-            y += 24;
+            if (wcsstr(text, L"<a ")) g_dataLink = Link(c.page, text, 32, y, 32, line++, kStretch);
+            else Static(c.page, text, 32, y, 32, step, line++, SS_NOPREFIX | SS_ENDELLIPSIS, kStretch);
+            y += step;
         }
     }
 
@@ -948,13 +958,13 @@ void BuildUi() {
     Static(kPageAbout, kCopyright, 96, 192, 32, 22, ID_ABOUT_COPY, SS_NOPREFIX, kStretch);
 
     // 作者與授權；右側留給標誌
-    Static(kPageAbout, L"作\u3000\u3000者：", 32, 459, 84, 24);
-    Static(kPageAbout, L"嘸用", 120, 459, 126, 24, ID_AUTHOR, 0, kStretch);
-    Static(kPageAbout, L"授權說明：", 32, 483, 84, 24);
-    Make(kPageAbout, WC_LINK, L"凡用於推廣 <a href=\"https://web.ija.one\">https://web.ija.one</a> 者，形式不限，", WS_TABSTOP, 120, 483, 126, 24, ID_LINK_SITE, kStretch);
-    Static(kPageAbout, L"所有檔案皆可自由使用、修改與散佈。", 120, 507, 126, 24, ID_LICENSE, 0, kStretch);
-    Static(kPageAbout, L"專案網址：", 32, 531, 84, 24);
-    Make(kPageAbout, WC_LINK, L"<a href=\"https://github.com/mybobtw\">https://github.com/mybobtw</a>", WS_TABSTOP, 120, 531, 126, 24, ID_LINK_PROJECT, kStretch);
+    Static(kPageAbout, L"作\u3000\u3000者：", 32, 480, 84, 22);
+    Static(kPageAbout, L"嘸用", 120, 480, 126, 22, ID_AUTHOR, 0, kStretch);
+    Static(kPageAbout, L"授權說明：", 32, 502, 84, 22);
+    Static(kPageAbout, L"本程式採用 MIT License（不含政府資料與 bob.tw 標誌）", 120, 502, 126, 22, ID_LICENSE, 0, kStretch);
+    Link(kPageAbout, L"歡迎推廣 <a href=\"https://web.ija.one\">https://web.ija.one</a>", 120, 524, 126, ID_LINK_SITE, kStretch);
+    Static(kPageAbout, L"專案網址：", 32, 546, 84, 22);
+    Link(kPageAbout, L"<a href=\"https://github.com/mybobtw\">https://github.com/mybobtw</a>", 120, 546, 126, ID_LINK_PROJECT, kStretch);
 
     Static(-1, L"", 32, 32, 32, 22, ID_STATUS, SS_NOPREFIX | SS_PATHELLIPSIS, kStretch | kBottom);
 
@@ -1126,10 +1136,14 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     case WM_NOTIFY: {
         const NMHDR* n = reinterpret_cast<const NMHDR*>(l);
-        // 只開啟固定的兩個 https 網址，由系統預設瀏覽器處理
-        if ((n->idFrom == ID_LINK_SITE || n->idFrom == ID_LINK_PROJECT) && (n->code == NM_CLICK || n->code == NM_RETURN)) {
-            ShellExecuteW(h, L"open", n->idFrom == ID_LINK_SITE ? kSiteUrl : kProjectUrl, nullptr, nullptr, SW_SHOWNORMAL);
-            return 0;
+        // 只開啟固定的三個 https 網址，由系統預設瀏覽器處理
+        if (n->code == NM_CLICK || n->code == NM_RETURN) {
+            const wchar_t* url = n->hwndFrom == g_dataLink ? kDataUrl : n->idFrom == ID_LINK_SITE ? kSiteUrl
+                                 : n->idFrom == ID_LINK_PROJECT ? kProjectUrl : nullptr;
+            if (url) {
+                ShellExecuteW(h, L"open", url, nullptr, nullptr, SW_SHOWNORMAL);
+                return 0;
+            }
         }
         if (n->idFrom == ID_TAB && n->code == TCN_SELCHANGE) {
             int page = TabCtrl_GetCurSel(g_tab);

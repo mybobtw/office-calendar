@@ -32,8 +32,21 @@ PNG、PDF 匯出與程式內預覽使用 Windows 內建的 Microsoft Edge；若�
 ## 作者與授權
 
 - 作者：嘸用
-- 授權說明：凡用於推廣 https://web.ija.one 者，形式不限，所有檔案皆可自由使用、修改與散佈。
+- 授權說明：本程式採用 MIT License（全文見根目錄 `LICENSE`；不含政府資料與 bob.tw 標誌）
+- 歡迎推廣 https://web.ija.one（非授權條件）
 - 專案網址：https://github.com/mybobtw
+
+### 行事曆資料
+
+行事曆 CSV 資料「中華民國政府行政機關辦公日曆表」版權屬中華民國政府，由行政院人事行政總處提供與維護，不在 MIT License 範圍內（含 `src/tests/data` 的測試資料與由其產生的內容）。
+
+來源：政府資料開放平臺 https://data.gov.tw/dataset/14718 。
+
+顯名聲明：
+
+> 行政院人事行政總處 2026 年「中華民國政府行政機關辦公日曆表」（116 年版）
+> 此開放資料依政府資料開放授權條款（Open Government Data License）進行公眾釋出，使用者於遵守本條款各項規定之前提下，得利用之。
+> 政府資料開放授權條款：https://data.gov.tw/license
 
 ## 下載檔案驗證
 

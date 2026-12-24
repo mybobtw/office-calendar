@@ -33,7 +33,8 @@ static const int ID_OUTDIR = 112, ID_EXP_HTML = 114, ID_EXP_PDF = 115, ID_PREVIE
 static const int ID_WM_IMPORT = 170, ID_WM_REMOVE = 171, ID_WM_NAME = 172, ID_WM_OPACITY = 173, ID_WM_FIT = 174, ID_DATAPATH = 175;
 static const int ID_STATUS = 150;
 static const int ID_WM_LIST = 176, ID_WM_UP = 177, ID_WM_DOWN = 178, ID_WM_CLEAR = 179;
-static const int ID_NOTE_FIRST = 180, ID_NOTE_LAST = 186, ID_ABOUT_FIRST = 187, ID_ABOUT_LAST = 191;
+static const int ID_NOTE_FIRST = 180, ID_NOTE_LAST = 186, ID_ABOUT_FIRST = 187, ID_ABOUT_LAST = 193;
+static const int ID_LINK_DATA = 191;   // 資料說明的來源行
 static const int ID_AUTHOR = 210, ID_LINK_SITE = 211, ID_LICENSE = 212, ID_LINK_PROJECT = 213;
 static const int ID_WM_VIEW = 214;
 static const int ID_ABOUT_LOGO = 200, ID_ABOUT_NAME = 201, ID_ABOUT_VERSION = 202, ID_ABOUT_COPY = 203;
@@ -1440,24 +1441,27 @@ int wmain(int argc, wchar_t** argv) {
                 Check(all && NotesFit(w), "notes tab lists the image requirements");
                 Tab(w, kTabNotes);
                 Check(Shot(w, build + L"\\shot_notes.png"), "PrintWindow notes tab");
-                const std::initializer_list<int> aboutIds = { 187, 188, 189, 190, 191, ID_AUTHOR, ID_LINK_SITE, ID_LICENSE, ID_LINK_PROJECT, ID_ABOUT_LOGO, ID_ABOUT_NAME, ID_ABOUT_VERSION, ID_ABOUT_COPY };
+                const std::initializer_list<int> aboutIds = { 187, 188, 189, 190, 191, 192, 193, ID_AUTHOR, ID_LINK_SITE, ID_LICENSE, ID_LINK_PROJECT, ID_ABOUT_LOGO, ID_ABOUT_NAME, ID_ABOUT_VERSION, ID_ABOUT_COPY };
                 Tab(w, kTabAbout);
                 Check(Shown(w, aboutIds, true) && Shown(w, noteIds, false) && Shown(w, importIds, false), "copyright tab shows only copyright");
                 wstring about = CtlText(w, ID_ABOUT_NAME) + CtlText(w, ID_ABOUT_VERSION) + CtlText(w, ID_ABOUT_COPY);
                 for (int id = ID_ABOUT_FIRST; id <= ID_ABOUT_LAST; id++) about += CtlText(w, id);
                 bool listed = true;
                 for (const wchar_t* part : { L"辦公日曆表產生器", L"版本 20", L"Copyright © 2026 office-calendar", L"未使用第三方函式庫",
-                                             L"Microsoft Edge", L"data.gov.tw", L"下載 CSV 後匯入", L"官方公告" })
+                                             L"Microsoft Edge", L"中華民國政府行政機關辦公日曆表", L"版權屬中華民國政府", L"行政院人事行政總處", L"政府資料開放授權條款－第1版", L"data.gov.tw/dataset/14718", L"下載 CSV 後匯入", L"官方公告" })
                     listed = listed && about.find(part) != wstring::npos;
                 Check(listed && AboutFits(w), "copyright tab content");
                 Tab(w, kTabAbout);
-                Check(CtlText(w, ID_AUTHOR) == L"嘸用" && CtlText(w, ID_LICENSE) == L"所有檔案皆可自由使用、修改與散佈。"
-                      && Has(CtlText(w, ID_LINK_SITE), L"凡用於推廣 <a href=\"https://web.ija.one\">https://web.ija.one</a> 者，形式不限，")
+                Check(CtlText(w, ID_AUTHOR) == L"嘸用" && CtlText(w, ID_LICENSE) == L"本程式採用 MIT License（不含政府資料與 bob.tw 標誌）"
+                      && Has(CtlText(w, ID_LINK_SITE), L"歡迎推廣 <a href=\"https://web.ija.one\">https://web.ija.one</a>")
                       && Has(CtlText(w, ID_LINK_PROJECT), L"<a href=\"https://github.com/mybobtw\">"), "author, license and project address");
                 wchar_t linkClass[32] = L"";
                 GetClassNameW(GetDlgItem(w, ID_LINK_SITE), linkClass, 32);
                 Check(!wcscmp(linkClass, L"SysLink") && (GetWindowLongW(GetDlgItem(w, ID_LINK_SITE), GWL_STYLE) & WS_TABSTOP)
                       && (GetWindowLongW(GetDlgItem(w, ID_LINK_PROJECT), GWL_STYLE) & WS_TABSTOP), "links are keyboard reachable");
+                GetClassNameW(GetDlgItem(w, ID_LINK_DATA), linkClass, 32);
+                Check(!wcscmp(linkClass, L"SysLink") && (GetWindowLongW(GetDlgItem(w, ID_LINK_DATA), GWL_STYLE) & WS_TABSTOP)
+                      && Has(CtlText(w, ID_LINK_DATA), L"<a href=\"https://data.gov.tw/dataset/14718\">https://data.gov.tw/dataset/14718</a>"), "data source address is a keyboard reachable link");
                 Check(LogoDrawn(w), "bob.tw logo drawn at the lower right");
                 Tab(w, kTabAbout);
                 Check(Shot(w, build + L"\\shot_about.png"), "PrintWindow copyright tab");
