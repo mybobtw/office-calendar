@@ -26,6 +26,7 @@ PNG、PDF 匯出與程式內預覽使用 Windows 內建的 Microsoft Edge；若�
 ## 文件
 
 - [專案彙整](docs/summary.md)
+- [異動紀錄](docs/changelog.md)
 - [使用說明](docs/usage.md)
 - [建置、簽章、檢查、發佈與更新紀錄](docs/build.md)
 
