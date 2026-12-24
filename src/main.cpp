@@ -47,7 +47,7 @@ enum {
 
 const COLORREF kBlue = ui::kAccent, kGreen = RGB(16, 137, 62), kOrange = RGB(202, 80, 16),
                kPurple = RGB(136, 23, 152), kTeal = RGB(0, 130, 153), kGray = RGB(96, 96, 96);
-const wchar_t* const kTabName[3] = { L"匯入", L"行事曆預覽", L"匯出" };
+const wchar_t* const kTabName[3] = { L"匯入", L"預覽", L"匯出" };
 enum { kPageImport, kPagePreview, kPageExport };
 
 // 背景工作使用的底圖設定
