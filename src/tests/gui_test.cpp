@@ -467,24 +467,29 @@ int wmain(int argc, wchar_t** argv) {
     TestVersion();
     Check(ShotIcon(build + L"\\shot_icon.png"), "EXE icon rendered to PNG");
 
-    // 舊版資料自動轉入，損毀的資料檔保留
+    // 舊版資料不轉入（沒有 XML 時為空白），損毀的資料檔保留
     {
+        const wstring legacy[3] = { data + L"\\csv\\2027.csv", data + L"\\settings.ini", data + L"\\watermark.img" };
         CreateDirectoryW(data.c_str(), nullptr);
         CreateDirectoryW((data + L"\\csv").c_str(), nullptr);
-        CopyFileW(csv.c_str(), (data + L"\\csv\\2027.csv").c_str(), FALSE);
-        WritePrivateProfileStringW(L"main", L"year", L"2027", (data + L"\\settings.ini").c_str());
+        CopyFileW(csv.c_str(), legacy[0].c_str(), FALSE);
+        WritePrivateProfileStringW(L"main", L"year", L"2027", legacy[1].c_str());
+        WritePrivateProfileStringW(L"main", L"wmName", L"old.png", legacy[1].c_str());
+        CopyFileW(csv.c_str(), legacy[2].c_str(), FALSE);
         Proc p = Launch(L"");
         HWND w = FindTop(p.pid, kClass, 15000);
         if (w) {
-            Check(WaitView(w, L"行事曆預覽 2027", 90000), "legacy settings.ini/csv migrated and shown");
+            Check(WaitView(w, L"尚未匯入 CSV", 30000), "legacy files ignored: preview is empty");
+            Check(SendMessageW(GetDlgItem(w, ID_YEAR), CB_GETCOUNT, 0, 0) == 0 && CtlText(w, ID_TOTALS).find(L"尚未匯入") != wstring::npos, "no year and no totals");
+            Check(CtlText(w, ID_WM_NAME) == L"（未設定底圖）", "no watermark");
             Close(w);
-        } else Check(false, "main window for migration");
-        Check(Exited(p, 90000), "migration run exits");
-        Check(ReadAll(xml).find("<calendar year=\"2027\">") != std::string::npos, "XML named after exe holds the year");
-        Check(Exists(data + L"\\csv\\2027.csv") && Exists(data + L"\\settings.ini"), "legacy files kept");
+        } else Check(false, "main window with legacy files");
+        Check(Exited(p, 90000), "empty run exits");
+        const std::string saved = ReadAll(xml);
+        Check(!saved.empty() && saved.find("<calendar year=") == std::string::npos && saved.find("old.png") == std::string::npos, "new XML holds no data");
+        Check(Exists(legacy[0]) && Exists(legacy[1]) && Exists(legacy[2]), "legacy files left alone");
+        DeleteFileW(xml.c_str());
 
-        DeleteFileW((data + L"\\csv\\2027.csv").c_str());
-        DeleteFileW((data + L"\\settings.ini").c_str());
         FILE* f = nullptr;
         if (!_wfopen_s(&f, xml.c_str(), L"wb") && f) { fputs("<officeCalendar version=\"1\"><broken", f); fclose(f); }
         p = Launch(L"");
@@ -498,6 +503,7 @@ int wmain(int argc, wchar_t** argv) {
         Check(ReadAll(xml + L".bad") == "<officeCalendar version=\"1\"><broken", "corrupt XML preserved as .bad");
         DeleteFileW((xml + L".bad").c_str());
         DeleteFileW(xml.c_str());
+        for (const wstring& f2 : legacy) DeleteFileW(f2.c_str());
     }
 
     // 匯入 CSV（透過實際的開檔對話框）

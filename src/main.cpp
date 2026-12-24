@@ -140,7 +140,7 @@ void LoadSettings() {
     bool fallback = false;
     g_dataPath = oc::ChooseDataPath(g_exePath, g_dataDir, fallback);
     g_fallback = fallback;
-    const oc::LoadState state = oc::LoadData(g_dataPath, g_dataDir, g_data, g_notice);
+    const oc::LoadState state = oc::LoadData(g_dataPath, g_data, g_notice);
     g_readOnly = state == oc::LoadState::Unreadable;
     if (g_set.outDir.empty()) {
         PWSTR p = nullptr;

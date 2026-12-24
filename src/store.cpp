@@ -226,64 +226,12 @@ std::wstring ChooseDataPath(const wstring& exePath, const wstring& fallbackDir, 
     return (fallback ? fallbackDir : dir) + L"\\" + name;
 }
 
-namespace {
-
-// 舊版資料（settings.ini、csv\<年>.csv、watermark.img）
-bool Migrate(const wstring& dir, AppData& data, wstring& skipped) {
-    bool found = false;
-    const wstring ini = dir + L"\\settings.ini";
-    if (FileExists(ini)) {
-        found = true;
-        auto get = [&ini](const wchar_t* key) {
-            wchar_t b[2048];
-            GetPrivateProfileStringW(L"main", key, L"", b, 2048, ini.c_str());
-            return wstring(b);
-        };
-        auto number = [&get](const wchar_t* key, int def, int lo, int hi) {
-            const wstring s = get(key);
-            if (s.empty()) return def;
-            const int v = _wtoi(s.c_str());
-            return v < lo || v > hi ? def : v;
-        };
-        Settings& s = data.settings;
-        s.outDir = get(L"outDir");
-        s.year = number(L"year", 0, 1912, 2100);
-        s.wmName = get(L"wmName");
-        s.wmOpacity = number(L"wmOpacity", kOpacityDefault, kOpacityMin, kOpacityMax);
-    }
-    WIN32_FIND_DATAW fd;
-    HANDLE f = FindFirstFileW((dir + L"\\csv\\*.csv").c_str(), &fd);
-    if (f != INVALID_HANDLE_VALUE) {
-        do {
-            Calendar cal;
-            wstring err;
-            found = true;
-            if (LoadCalendar(dir + L"\\csv\\" + fd.cFileName, cal, err)) data.calendars[cal.year] = cal;
-            else skipped += wstring(fd.cFileName) + L"（" + err + L"）";
-        } while (FindNextFileW(f, &fd));
-        FindClose(f);
-    }
-    if (!data.settings.wmName.empty()) {
-        wstring err;
-        if (!ReadFileAll(dir + L"\\watermark.img", data.wmBytes, err, kMaxImageBytes)) data.wmBytes.clear();
-    }
-    if (data.wmBytes.empty()) data.settings.wmName.clear();
-    return found;
-}
-
-}  // namespace
-
-LoadState LoadData(const wstring& path, const wstring& legacyDir, AppData& data, wstring& message) {
+LoadState LoadData(const wstring& path, AppData& data, wstring& message) {
     data = AppData();
     message.clear();
     const DWORD attributes = GetFileAttributesW(path.c_str());
     const DWORD missing = attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : 0;
-    if (missing == ERROR_FILE_NOT_FOUND || missing == ERROR_PATH_NOT_FOUND) {
-        wstring skipped;
-        if (!Migrate(legacyDir, data, skipped)) return LoadState::New;
-        if (!skipped.empty()) message = L"下列舊資料無法轉入（舊檔仍保留）：" + skipped;
-        return LoadState::Migrated;
-    }
+    if (missing == ERROR_FILE_NOT_FOUND || missing == ERROR_PATH_NOT_FOUND) return LoadState::New;
     std::string xml;
     wstring err;
     if (!ReadFileAll(path, xml, err, kMaxXmlBytes)) {

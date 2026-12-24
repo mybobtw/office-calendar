@@ -98,7 +98,7 @@ PNG 由 PDF 轉出，因此同樣需要 Microsoft Edge。
 - 寫入採暫存檔再取代，避免中途中斷造成毀損
 - 檔案毀損時會提示，並改名為 `.bad`（再次發生為 `.bad2`…）保留，不會被覆蓋
 - 檔案無法讀取時，本次執行不寫入
-- 舊版的 `%APPDATA%\office-calendar\settings.ini` 與 `csv\*.csv`：XML 不存在時自動轉入一次，舊檔保留
+- 程式沒有預設資料：XML 不存在時為空白，需匯入 CSV。舊版的 `%APPDATA%\office-calendar\settings.ini`、`csv\*.csv` 與 `watermark.img` 不再讀取，也不會刪除
 - 更換電腦或資料夾時，將執行檔與 XML 一起複製即可
 
 移除程式：刪除執行檔、XML 檔與 `%APPDATA%\office-calendar\`。

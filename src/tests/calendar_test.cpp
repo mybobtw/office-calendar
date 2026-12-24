@@ -163,7 +163,7 @@ static void TestStore(const oc::Calendar& cal, const std::wstring& dataDir) {
     a.calendars[2027].days[1].name = L"多行\n\"引號\",<&>";
     std::wstring err, message;
     CHECK(oc::SaveData(xml, a, err), "save xml");
-    CHECK(oc::LoadData(xml, legacy, b, message) == oc::LoadState::Loaded && message.empty(), "load xml");
+    CHECK(oc::LoadData(xml, b, message) == oc::LoadState::Loaded && message.empty(), "load xml");
     CHECK(b.settings.outDir == a.settings.outDir && b.settings.year == 2027 && b.settings.wmName == a.settings.wmName
           && b.settings.wmOpacity == 25 && b.settings.wmStretch && b.settings.previewMonths == 12, "settings round-trip");
     CHECK(b.wmBytes == a.wmBytes, "watermark bytes round-trip");
@@ -190,22 +190,19 @@ static void TestStore(const oc::Calendar& cal, const std::wstring& dataDir) {
     CHECK(!oc::FromXml("<officeCalendar version=\"1\"><calendars><calendar year=\"2027\"><day date=\"20270101\" off=\"2\" note=\"\"/></calendar></calendars></officeCalendar>", b, err), "incomplete year rejected");
     for (const char* content : { "garbage", "second" }) {
         CHECK(oc::AtomicWrite(xml, content, err), "write corrupt");
-        CHECK(oc::LoadData(xml, legacy, b, message) == oc::LoadState::Corrupt && !message.empty() && !oc::FileExists(xml), "corrupt reported and moved");
+        CHECK(oc::LoadData(xml, b, message) == oc::LoadState::Corrupt && !message.empty() && !oc::FileExists(xml), "corrupt reported and moved");
     }
     std::string bad;
     CHECK(oc::ReadFileAll(xml + L".bad", bad, err) && bad == "garbage", "first bad file preserved");
     CHECK(oc::ReadFileAll(xml + L".bad2", bad, err) && bad == "second", "second bad file preserved");
 
-    // 舊版資料轉入
-    CHECK(oc::LoadData(xml, legacy + L"x", b, message) == oc::LoadState::New, "new when nothing exists");
+    // 沒有 XML 時為空白資料：備用資料夾中的舊版檔案不讀取、不刪除
     std::string csv;
     CHECK(oc::ReadFileAll(dataDir + L"\\2027.csv", csv, err) && oc::AtomicWrite(legacy + L"\\csv\\2027.csv", csv, err), "legacy csv");
-    CHECK(oc::AtomicWrite(legacy + L"\\settings.ini", std::string("\xFF\xFE", 2), err), "legacy ini");
-    WritePrivateProfileStringW(L"main", L"outDir", L"D:\\舊匯出", (legacy + L"\\settings.ini").c_str());
-    WritePrivateProfileStringW(L"main", L"year", L"2027", (legacy + L"\\settings.ini").c_str());
-    CHECK(oc::LoadData(xml, legacy, b, message) == oc::LoadState::Migrated && b.settings.outDir == L"D:\\舊匯出" && b.settings.year == 2027
-          && b.calendars.size() == 1, "legacy data migrated");
-    CHECK(oc::FileExists(legacy + L"\\csv\\2027.csv") && oc::FileExists(legacy + L"\\settings.ini"), "legacy files kept");
+    CHECK(oc::AtomicWrite(legacy + L"\\settings.ini", std::string("[main]\r\nyear=2027\r\n"), err), "legacy ini");
+    CHECK(oc::LoadData(xml, b, message) == oc::LoadState::New && message.empty() && b.calendars.empty() && b.settings.year == 0
+          && b.settings.outDir.empty() && b.wmBytes.empty(), "no xml loads empty despite legacy files");
+    CHECK(oc::FileExists(legacy + L"\\csv\\2027.csv") && oc::FileExists(legacy + L"\\settings.ini"), "legacy files left alone");
 
     for (const std::wstring& f : { xml + L".bad", xml + L".bad2", legacy + L"\\csv\\2027.csv", legacy + L"\\settings.ini" }) DeleteFileW(f.c_str());
     for (const std::wstring& d : { legacy + L"\\csv", legacy, root + L"\\程式 資料夾", root }) RemoveDirectoryW(d.c_str());
