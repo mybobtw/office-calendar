@@ -631,7 +631,21 @@ static LPARAM ListPoint(HWND w, int row, int percent, bool outside = false) {
     if (outside) x = -60;
     return MAKELPARAM(x, y);
 }
-static void Mouse(HWND w, UINT message, LPARAM at) { SendMessageW(GetDlgItem(w, ID_WM_LIST), message, message == WM_LBUTTONUP ? 0 : MK_LBUTTON, at); }
+// 拖曳中系統會另外送出實體游標位置的 WM_MOUSEMOVE（游標停在視窗上即可能發生），蓋掉送入的座標；
+// 因此實體游標須與送入的座標一致
+static void CursorTo(HWND w, LPARAM at) {
+    POINT p = { static_cast<short>(LOWORD(at)), static_cast<short>(HIWORD(at)) };
+    ClientToScreen(GetDlgItem(w, ID_WM_LIST), &p);
+    SetCursorPos(p.x, p.y);
+}
+static void Mouse(HWND w, UINT message, LPARAM at) {
+    CursorTo(w, at);
+    SendMessageW(GetDlgItem(w, ID_WM_LIST), message, message == WM_LBUTTONUP ? 0 : MK_LBUTTON, at);
+}
+// 停在 at 不動 ms 毫秒（使用者移動滑鼠也拉回）
+static void Hold(HWND w, LPARAM at, DWORD ms) {
+    for (const ULONGLONG end = GetTickCount64() + ms; GetTickCount64() < end; Sleep(20)) CursorTo(w, at);
+}
 // 按住第 row 列拖到 to 後放開
 static void DragRow(HWND w, int row, LPARAM to) {
     Mouse(w, WM_LBUTTONDOWN, ListPoint(w, row, 50));
@@ -701,18 +715,19 @@ static void TestDragScroll(HWND w, const wstring& xml) {
     GetClientRect(list, &client);
     Mouse(w, WM_LBUTTONDOWN, ListPoint(w, 0, 50));
     Mouse(w, WM_MOUSEMOVE, MAKELPARAM(40, client.bottom + 30));
-    Sleep(2500);
+    Hold(w, MAKELPARAM(40, client.bottom + 30), 2500);
     const int top = static_cast<int>(SendMessageW(list, LB_GETTOPINDEX, 0, 0));
     printf("  list top index after auto-scroll = %d\n", top);
     Check(top > 0, "dragging past the bottom scrolls the list");
-    Mouse(w, WM_MOUSEMOVE, ListPoint(w, 11, 80));
-    Sleep(1000);
+    const LPARAM last = ListPoint(w, 11, 80);
+    Mouse(w, WM_MOUSEMOVE, last);
+    Hold(w, last, 1000);
     Mouse(w, WM_LBUTTONUP, ListPoint(w, 11, 80));
     Check(XmlOrder(xml, { "2.png", "3.png", "4.png", "5.png", "6.png", "7.png", "8.png", "9.png", "10.png", "11.png", "12.png", "1.png" }) && ListSel(w) == 11,
           "drag to the end of 12 images");
     Mouse(w, WM_LBUTTONDOWN, ListPoint(w, 11, 50));
     Mouse(w, WM_MOUSEMOVE, MAKELPARAM(40, -30));
-    Sleep(2500);
+    Hold(w, MAKELPARAM(40, -30), 2500);
     Check(SendMessageW(list, LB_GETTOPINDEX, 0, 0) == 0, "dragging past the top scrolls back");
     Mouse(w, WM_MOUSEMOVE, ListPoint(w, 0, 20));
     Mouse(w, WM_LBUTTONUP, ListPoint(w, 0, 20));
