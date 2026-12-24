@@ -20,6 +20,7 @@ HFONT BaseFont();       // 14
 HFONT HeadingFont();    // 16 粗體
 HFONT KeyFont();        // 18 粗體
 HFONT TitleFont();      // 20 粗體
+HFONT BoldFont();       // 14 粗體：按鈕與頁籤文字
 
 // 雙緩衝：在 dc() 上以 (0, 0) 起算繪製，解構時貼回 target 的 (x, y)
 class Buffer {

@@ -23,7 +23,7 @@ namespace ui {
 namespace {
 
 int g_dpi = 96;
-HFONT g_fonts[4] = {};
+HFONT g_fonts[5] = {};
 ULONG_PTR g_gdiplus = 0;
 
 struct State {
@@ -95,7 +95,7 @@ void PaintButton(HWND h, HDC dc, const RECT& r, const State& st) {
     Panel(dc, r, S(8), face);
     wchar_t t[64] = L"";
     GetWindowTextW(h, t, 64);
-    Text(dc, t, r, enabled ? RGB(255, 255, 255) : kDisabledText, DT_CENTER | DT_VCENTER | DT_SINGLELINE, BaseFont());
+    Text(dc, t, r, enabled ? RGB(255, 255, 255) : kDisabledText, DT_CENTER | DT_VCENTER | DT_SINGLELINE, BoldFont());
     if (enabled) FocusRing(h, dc, r);
 }
 
@@ -149,7 +149,7 @@ void PaintTab(HWND h, HDC dc, const RECT& r, const State& st) {
         info.pszText = t;
         info.cchTextMax = 64;
         SendMessageW(h, TCM_GETITEMW, static_cast<WPARAM>(i), reinterpret_cast<LPARAM>(&info));
-        Text(dc, t, item, ink, DT_CENTER | DT_VCENTER | DT_SINGLELINE, BaseFont());
+        Text(dc, t, item, ink, DT_CENTER | DT_VCENTER | DT_SINGLELINE, BoldFont());
         if (enabled && sel == i) FocusRing(h, dc, item);
     }
 }
@@ -283,12 +283,13 @@ HFONT BaseFont() { return g_fonts[0]; }
 HFONT HeadingFont() { return g_fonts[1]; }
 HFONT KeyFont() { return g_fonts[2]; }
 HFONT TitleFont() { return g_fonts[3]; }
+HFONT BoldFont() { return g_fonts[4]; }
 
 void SetDpi(int dpi, HWND top) {
     g_dpi = dpi > 0 ? dpi : 96;
-    struct Fonts { HFONT before[4], after[4]; } f;
-    const int size[4] = { 14, 16, 18, 20 };
-    for (int i = 0; i < 4; i++) {
+    struct Fonts { HFONT before[5], after[5]; } f;
+    const int size[5] = { 14, 16, 18, 20, 14 };
+    for (int i = 0; i < 5; i++) {
         f.before[i] = g_fonts[i];
         f.after[i] = g_fonts[i] = CreateFontW(-S(size[i]), 0, 0, 0, i ? FW_BOLD : FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0,
                                                CLEARTYPE_QUALITY, 0, L"Microsoft JhengHei UI");
@@ -297,7 +298,7 @@ void SetDpi(int dpi, HWND top) {
     EnumChildWindows(top, [](HWND h, LPARAM l) -> BOOL {
         const Fonts* fonts = reinterpret_cast<const Fonts*>(l);
         const HFONT font = reinterpret_cast<HFONT>(SendMessageW(h, WM_GETFONT, 0, 0));
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < 5; i++)
             if (font == fonts->before[i]) { SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(fonts->after[i]), TRUE); break; }
         return TRUE;
     }, reinterpret_cast<LPARAM>(&f));
