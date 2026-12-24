@@ -18,7 +18,6 @@ using std::max;
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "dwmapi.lib")
-#pragma comment(lib, "msimg32.lib")
 #pragma comment(lib, "shlwapi.lib")
 
 namespace ui {
@@ -313,26 +312,59 @@ void EndDrag() {
     InvalidateRect(h, nullptr, FALSE);
 }
 
-struct Cells { int cols, w, h, rows, visible; };   // visible 為完整可見的列數
+// 排列：cols×rows 格，整個格線置中於 (x, y)；visible 為完整可見的列數
+struct Cells { int cols, w, h, rows, visible, x, y; };
+
+// 依清單區大小與張數挑出讓縮圖最大的欄列數；縮圖小到下限以下時固定下限尺寸並上下捲動
 Cells Measure(HWND h) {
     const Grid& grid = *GridOf(h);
     RECT window, client;
     GetWindowRect(h, &window);
     GetClientRect(h, &client);
-    // 欄寬一律預留捲軸寬度，捲軸出現與否不改變欄數
-    const int width = static_cast<int>(window.right - window.left) - GetSystemMetricsForDpi(SM_CXVSCROLL, static_cast<UINT>(g_dpi));
-    Cells c;
-    c.cols = max(1, min(6, width / S(96)));
-    c.w = max(1, min(S(170), width / c.cols));
+    const int width = static_cast<int>(window.right - window.left), height = static_cast<int>(client.bottom);
     const int count = static_cast<int>(grid.items.size());
-    c.rows = (count + c.cols - 1) / c.cols;
-    c.h = c.rows * S(130) <= client.bottom ? S(130) : S(92);   // 放得下時用大縮圖
-    c.visible = max(1, static_cast<int>(client.bottom) / c.h);
+    double aspect = 0;   // 縮圖的平均寬高比
+    int known = 0;
+    for (const HBITMAP image : grid.images) {
+        BITMAP bm = {};
+        if (image && GetObjectW(image, sizeof bm, &bm) && bm.bmHeight > 0) { aspect += static_cast<double>(bm.bmWidth) / bm.bmHeight; known++; }
+    }
+    aspect = known ? max(0.6, min(2.5, aspect / known)) : 1.4;
+    const int label = 2 * S(17) + S(1);                       // 月份與檔名兩行
+    const int sides = S(10), ends = S(10) + label;            // 縮圖以外的左右、上下空間
+    const int minTall = S(46), minCell = S(72), maxWide = S(480), maxTall = S(360);
+
+    Cells c = { 1, 1, 1, 0, 1, 0, 0 };
+    double best = 0;
+    for (int cols = 1; cols <= count; cols++) {
+        const int rows = (count + cols - 1) / cols, w = width / cols, tall = height / rows;
+        const double fit = min(min(static_cast<double>(w - sides), (tall - ends) * aspect), min(static_cast<double>(maxWide), maxTall * aspect));
+        if (w >= minCell && fit >= minTall * aspect - 1 && fit > best + 0.5) {
+            best = fit;
+            c.cols = cols;
+            c.rows = rows;
+        }
+    }
+    if (best > 0) {
+        c.w = min(width / c.cols, max(S(96), static_cast<int>(best) + S(32)));
+        c.h = min(height / c.rows, static_cast<int>(best / aspect) + ends + S(8));
+        c.visible = c.rows;
+        c.y = max(0, (height - c.rows * c.h) / 2);
+    } else {
+        // 放不下：下限尺寸，預留捲軸寬度
+        const int usable = width - GetSystemMetricsForDpi(SM_CXVSCROLL, static_cast<UINT>(g_dpi));
+        c.cols = max(1, usable / S(96));
+        c.w = max(1, usable / c.cols);
+        c.h = minTall + ends;
+        c.rows = (count + c.cols - 1) / c.cols;
+        c.visible = max(1, height / c.h);
+    }
+    c.x = max(0, (static_cast<int>(client.right) - c.cols * c.w) / 2);
     return c;
 }
 
 RECT CellRect(HWND h, const Cells& c, int index) {
-    const int x = (index % c.cols) * c.w, y = (index / c.cols - GridOf(h)->top) * c.h;
+    const int x = c.x + (index % c.cols) * c.w, y = c.y + (index / c.cols - GridOf(h)->top) * c.h;
     return { x, y, x + c.w, y + c.h };
 }
 
@@ -364,8 +396,8 @@ void UpdateDrag() {
     g_drag.rowEnd = false;
     if (GridOf(h) && inside) {
         const Cells c = Measure(h);
-        const int row = first / c.cols + static_cast<int>(max(0L, at.y)) / c.h;
-        const int col = min(c.cols, (static_cast<int>(max(0L, at.x)) + c.w / 2) / c.w);
+        const int row = first / c.cols + max(0, static_cast<int>(at.y) - c.y) / c.h;
+        const int col = min(c.cols, (max(0, static_cast<int>(at.x) - c.x) + c.w / 2) / c.w);
         g_drag.insert = min(count, row * c.cols + col);
         g_drag.rowEnd = col == c.cols;
     }
@@ -519,7 +551,7 @@ void DrawListItem(const DRAWITEMSTRUCT* d) {
 
 // 透明處以棋盤格呈現
 void Checker(HDC dc, const RECT& r) {
-    const int step = max(1, S(6));
+    const int step = max(1, S(8));
     for (int y = r.top, row = 0; y < r.bottom; y += step, row++)
         for (int x = r.left, col = 0; x < r.right; x += step, col++) {
             const int right = min(x + step, static_cast<int>(r.right)), bottom = min(y + step, static_cast<int>(r.bottom));
@@ -540,18 +572,18 @@ void PaintCell(HWND h, HDC dc, const RECT& r, int index, bool enabled) {
     RECT area = { box.left + S(3), box.top + S(3), box.right - S(3), box.bottom - 2 * line - S(1) };
     const HBITMAP image = index < static_cast<int>(grid.images.size()) ? grid.images[static_cast<size_t>(index)] : nullptr;
     BITMAP bm = {};
-    if (image && GetObjectW(image, sizeof bm, &bm)) {
-        const double ratio = min(1.0, min(static_cast<double>(area.right - area.left) / bm.bmWidth, static_cast<double>(area.bottom - area.top) / bm.bmHeight));
+    if (image && GetObjectW(image, sizeof bm, &bm) && bm.bmBits) {
+        // 快取的大圖以高品質縮放畫到目前的格子大小，不重新解碼
+        const double ratio = min(static_cast<double>(area.right - area.left) / bm.bmWidth, static_cast<double>(area.bottom - area.top) / bm.bmHeight);
         const int w = max(1, static_cast<int>(bm.bmWidth * ratio)), tall = max(1, static_cast<int>(bm.bmHeight * ratio));
         const int x = (area.left + area.right - w) / 2, y = (area.top + area.bottom - tall) / 2;
         const RECT shown = { x, y, x + w, y + tall };
         Checker(dc, shown);
-        HDC source = CreateCompatibleDC(dc);
-        HGDIOBJ old = SelectObject(source, image);
-        const BLENDFUNCTION blend = { AC_SRC_OVER, 0, static_cast<BYTE>(enabled ? 255 : 110), AC_SRC_ALPHA };
-        AlphaBlend(dc, x, y, w, tall, source, 0, 0, bm.bmWidth, bm.bmHeight, blend);
-        SelectObject(source, old);
-        DeleteDC(source);
+        Gdiplus::Bitmap source(bm.bmWidth, bm.bmHeight, bm.bmWidth * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(bm.bmBits));
+        Gdiplus::Graphics g(dc);
+        g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+        g.DrawImage(&source, x, y, w, tall);
     } else {
         Text(dc, L"無法顯示", area, kDisabledText, DT_CENTER | DT_VCENTER | DT_SINGLELINE, BaseFont());
     }
@@ -650,7 +682,7 @@ LRESULT CALLBACK GridProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case LB_SETTOPINDEX: GridScroll(h, index / Measure(h).cols); return 0;
     case LB_ITEMFROMPOINT: {
         const Cells c = Measure(h);
-        const int x = static_cast<short>(LOWORD(l)), y = static_cast<short>(HIWORD(l));
+        const int x = static_cast<short>(LOWORD(l)) - c.x, y = static_cast<short>(HIWORD(l)) - c.y;
         const int at = x >= 0 && y >= 0 && x / c.w < c.cols ? (grid->top + y / c.h) * c.cols + x / c.w : -1;
         return at >= 0 && at < count ? MAKELRESULT(at, 0) : MAKELRESULT(0, 1);
     }
@@ -702,7 +734,7 @@ LRESULT CALLBACK GridProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_MOUSELEAVE: SetHot(h, -1); return 0;
-    case WM_SIZE: GridScroll(h, grid->top); return 0;
+    case WM_SIZE: GridSelect(h, grid->sel); return 0;   // 重新排列後選取項目仍可見
     case WM_SETFOCUS: case WM_KILLFOCUS: case WM_ENABLE: case WM_UPDATEUISTATE:
         InvalidateRect(h, nullptr, FALSE);
         break;
@@ -889,8 +921,10 @@ void RegisterGrid(HINSTANCE inst) {
 }
 
 void SetThumbnails(HWND h, const std::vector<HBITMAP>& images) {
-    if (Grid* grid = GridOf(h)) grid->images = images;
-    InvalidateRect(h, nullptr, FALSE);
+    if (Grid* grid = GridOf(h)) {
+        grid->images = images;
+        GridScroll(h, grid->top);   // 寬高比改變會影響排列
+    }
 }
 
 void LockDrag(bool locked) {

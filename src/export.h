@@ -26,12 +26,16 @@ struct ExportReport {
     std::wstring warning;
 };
 
-// ExportAll 會寫出的檔案完整路徑；outDir 無效時回傳空清單
-std::vector<std::wstring> ExportTargets(int year, const std::wstring& outDir, bool html, bool pdf, bool png);
+// 檔名主體指不含副檔名的完整路徑
+std::wstring DefaultName(int year);   // <民國年>年行事曆
+// outDir 下的預設檔名主體；outDir 無效時回傳 false
+bool DefaultStem(int year, const std::wstring& outDir, std::wstring& stem);
+// ExportAll 會寫出的檔案完整路徑
+std::vector<std::wstring> ExportTargets(const std::wstring& stem, bool html, bool pdf, bool png);
 
-// 將行事曆匯出到 outDir，回傳 ExportCode；message 為結果說明。
+// 將行事曆匯出為 stem 加上副檔名，回傳 ExportCode；message 為結果說明。
 // PNG 為兩個檔案（_1、_2）；PDF 失敗或找不到 Edge 回傳 kExportPdfFail，只有 PNG 失敗回傳 kExportPngFail。
-int ExportAll(const Calendar& cal, const std::wstring& outDir, bool html, bool pdf, bool png,
+int ExportAll(const Calendar& cal, const std::wstring& stem, bool html, bool pdf, bool png,
               const std::wstring& edgeOverride, std::wstring& message, const Watermark* wm = nullptr, ExportReport* report = nullptr);
 
 }  // namespace oc

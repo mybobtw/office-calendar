@@ -86,7 +86,7 @@ const NoteCard kNoteCards[] = {
 struct Job {
     bool hasCalendar = false;
     oc::Calendar calendar;
-    wstring outDir, edge;
+    wstring outDir, stem, edge;   // stem：不含副檔名的完整路徑
     bool html = false, pdf = false, png = false;
     oc::Watermark wm;
 };
@@ -250,28 +250,56 @@ void ShowMain() {
 }
 
 // ================= 檔案對話框 =================
-// start 不存在時往上找到存在的資料夾作為起點
-bool PickFolder(wstring& out, const wchar_t* title = nullptr, wstring start = wstring()) {
-    IFileOpenDialog* d = nullptr;
-    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) return false;
-    DWORD o = 0;
-    d->GetOptions(&o);
-    d->SetOptions(o | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
-    if (title) d->SetTitle(title);
+// 讓對話框從 start 開始；不存在時往上找到存在的資料夾
+void SetStartFolder(IFileDialog* d, wstring start) {
     while (!start.empty()) {
         const DWORD a = GetFileAttributesW(start.c_str());
         if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) break;
         const size_t cut = start.find_last_of(L'\\');
         start.resize(cut == wstring::npos ? 0 : cut);
     }
-    if (!start.empty()) {
-        if (start.back() == L':') start += L'\\';
-        IShellItem* folder = nullptr;
-        if (SUCCEEDED(SHCreateItemFromParsingName(start.c_str(), nullptr, IID_PPV_ARGS(&folder)))) {
-            d->SetFolder(folder);
-            folder->Release();
+    if (start.empty()) return;
+    if (start.back() == L':') start += L'\\';
+    IShellItem* folder = nullptr;
+    if (SUCCEEDED(SHCreateItemFromParsingName(start.c_str(), nullptr, IID_PPV_ARGS(&folder)))) {
+        d->SetFolder(folder);
+        folder->Release();
+    }
+}
+
+bool PickFolder(wstring& out) {
+    IFileOpenDialog* d = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) return false;
+    DWORD o = 0;
+    d->GetOptions(&o);
+    d->SetOptions(o | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+    bool ok = false;
+    if (SUCCEEDED(d->Show(g_wnd))) {
+        IShellItem* it = nullptr;
+        if (SUCCEEDED(d->GetResult(&it))) {
+            PWSTR p = nullptr;
+            if (SUCCEEDED(it->GetDisplayName(SIGDN_FILESYSPATH, &p))) { out = p; CoTaskMemFree(p); ok = true; }
+            it->Release();
         }
     }
+    d->Release();
+    return ok;
+}
+
+// 另存新檔。overwritePrompt 為 false 時不由對話框詢問覆寫（PNG 實際寫出的是另外兩個檔名）
+bool PickSaveFile(const wchar_t* title, const COMDLG_FILTERSPEC& type, const wchar_t* extension, const wstring& folder,
+                  const wstring& name, bool overwritePrompt, wstring& out) {
+    IFileSaveDialog* d = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) return false;
+    DWORD o = 0;
+    d->GetOptions(&o);
+    o |= FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR;
+    d->SetOptions(overwritePrompt ? o | FOS_OVERWRITEPROMPT : o & ~static_cast<DWORD>(FOS_OVERWRITEPROMPT));
+    d->SetTitle(title);
+    d->SetFileTypes(1, &type);
+    d->SetDefaultExtension(extension);
+    d->SetFileName(name.c_str());
+    SetStartFolder(d, folder);
     bool ok = false;
     if (SUCCEEDED(d->Show(g_wnd))) {
         IShellItem* it = nullptr;
@@ -358,7 +386,7 @@ std::vector<HBITMAP> Thumbnails() {
             const auto old = g_thumbs.find(key);
             HBITMAP bm = nullptr;
             if (old != g_thumbs.end()) { bm = old->second; g_thumbs.erase(old); }
-            else bm = oc::MakeThumbnail(image.bytes, static_cast<unsigned>(ui::S(150)), static_cast<unsigned>(ui::S(88)));
+            else bm = oc::MakeThumbnail(image.bytes, static_cast<unsigned>(ui::S(480)), static_cast<unsigned>(ui::S(360)));
             found = keep.emplace(key, bm).first;
         }
         out.push_back(found->second);
@@ -508,7 +536,7 @@ unsigned __stdcall Worker(void* p) {
     const oc::Watermark* wm = nullptr;
     if (!job->hasCalendar) { r.code = oc::kExportBadCsv; r.message = L"尚未匯入 CSV"; }
     else if (!LoadStoredWm(job->wm, wm, err)) { r.code = oc::kExportBadCsv; r.message = err; }
-    else r.code = oc::ExportAll(job->calendar, job->outDir, job->html, job->pdf, job->png, job->edge, r.message, wm, &r.report);
+    else r.code = oc::ExportAll(job->calendar, job->stem, job->html, job->pdf, job->png, job->edge, r.message, wm, &r.report);
     r.outDir = job->outDir;
     { std::lock_guard<std::mutex> lock(g_resMx); g_result = r; }
     PostMessageW(g_wnd, WM_APP_DONE, 0, 0);
@@ -528,22 +556,38 @@ void OpenFolder(const wstring& d) {
     else Status(L"資料夾尚不存在");
 }
 
-// 選擇匯出位置，有同名檔案時詢問是否覆寫；回傳 false 表示不匯出
+// 以另存新檔決定匯出的資料夾與檔名；回傳 false 表示不匯出
 bool AskExportTarget(Job& job) {
-    wstring dir;
-    if (!PickFolder(dir, L"選擇匯出位置", Txt(ID_OUTDIR)) || g_exiting) return false;
+    const wchar_t* title = job.html ? L"匯出 HTML" : job.pdf ? L"匯出 PDF" : L"匯出 PNG（產生 檔名_1.png 與 檔名_2.png）";
+    const wchar_t* extension = job.html ? L"html" : job.pdf ? L"pdf" : L"png";
+    const COMDLG_FILTERSPEC type = job.html ? COMDLG_FILTERSPEC{ L"HTML 網頁", L"*.html" }
+                                 : job.pdf ? COMDLG_FILTERSPEC{ L"PDF 文件", L"*.pdf" } : COMDLG_FILTERSPEC{ L"PNG 圖片", L"*.png" };
+    wstring path;
+    if (!PickSaveFile(title, type, extension, Txt(ID_OUTDIR), oc::DefaultName(job.calendar.year), !job.png, path) || g_exiting) return false;
+
+    // 去掉副檔名得到檔名主體；HTML／PDF 沒有正確副檔名時會補上
+    const wstring suffix = wstring(L".") + extension;
+    const bool hasSuffix = path.size() > suffix.size() && !_wcsicmp(path.c_str() + path.size() - suffix.size(), suffix.c_str());
+    job.stem = hasSuffix ? path.substr(0, path.size() - suffix.size()) : path;
+    wstring dir = path.substr(0, path.find_last_of(L'\\'));
+    if (!dir.empty() && dir.back() == L':') dir += L'\\';
+
+    // 對話框只問過它看到的那個檔名；PNG 的兩個檔案與補上副檔名後的檔案在此詢問
+    if (job.png || !hasSuffix) {
+        wstring old;
+        for (const wstring& target : oc::ExportTargets(job.stem, job.html, job.pdf, job.png))
+            if (oc::FileExists(target)) old += L"\r\n" + target;
+        if (!old.empty() && MessageBoxW(g_wnd, (L"下列檔案已存在，要覆寫嗎？\r\n" + old).c_str(), L"確認覆寫", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) {
+            if (!g_exiting) Status(L"已取消匯出");
+            return false;
+        }
+        if (g_exiting) return false;
+    }
     g_set.outDir = dir;
     SetTxt(ID_OUTDIR, dir);
     SaveSettings();
     job.outDir = dir;
-    wstring old;
-    for (const wstring& path : oc::ExportTargets(job.calendar.year, dir, job.html, job.pdf, job.png))
-        if (oc::FileExists(path)) old += L"\r\n" + path;
-    if (old.empty()) return true;
-    if (MessageBoxW(g_wnd, (L"下列檔案已存在，要覆寫嗎？\r\n" + old).c_str(), L"確認覆寫", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES)
-        return !g_exiting;
-    if (!g_exiting) Status(L"已取消匯出");
-    return false;
+    return true;
 }
 
 void StartExport(bool html, bool pdf, bool png) {
@@ -1158,7 +1202,9 @@ int CliExport(const wstring& csv, const wstring& outDir, const std::vector<wstri
         store.opacity = opacity;
         wm = &store;
     }
-    int code = oc::ExportAll(cal, outDir, true, true, true, g_edgeOverride, err, wm);
+    wstring stem;
+    if (!oc::DefaultStem(cal.year, outDir, stem)) { CliPrint(L"匯出資料夾路徑無效"); return oc::kExportHtmlFail; }
+    int code = oc::ExportAll(cal, stem, true, true, true, g_edgeOverride, err, wm);
     CliPrint(err);
     return code;
 }

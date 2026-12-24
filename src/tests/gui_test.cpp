@@ -291,6 +291,8 @@ static std::string ReadAll(const wstring& path) {
 static bool Exists(const wstring& p);
 static bool Enabled(HWND w, int id);
 static void Close(HWND w);
+static std::vector<wstring> Files(const wstring& dir);
+static bool IsA4Png(const std::string& s);
 static wstring CtlText(HWND w, int id);
 
 static wstring Wide(const std::string& s) {
@@ -319,33 +321,58 @@ static void Answer(HWND dlg, int id) {
     for (int i = 0; IsWindow(dlg) && IsWindowVisible(dlg) && i < 100; i++) Sleep(100);
 }
 
-// 按下匯出按鈕後操作「選擇匯出位置」對話框。folder 為空字串時直接確定（即起始資料夾）
-static bool PickExportFolder(const Proc& p, HWND w, int button, const wstring& folder, bool accept = true) {
+static const wchar_t* DialogTitle(int button) {
+    return button == ID_EXP_HTML ? L"匯出 HTML" : button == ID_EXP_PDF ? L"匯出 PDF" : L"匯出 PNG（產生 檔名_1.png 與 檔名_2.png）";
+}
+
+// 按下匯出按鈕，回傳另存新檔對話框與其檔名欄
+static HWND SaveDialog(const Proc& p, HWND w, int button, HWND* edit) {
     PostMessageW(w, WM_COMMAND, button, 0);
-    HWND dlg = FindDialog(p.pid, L"選擇匯出位置", 15000);
-    HWND edit = nullptr;
-    for (int i = 0; dlg && !edit && i < 50; i++) {
+    HWND dlg = FindDialog(p.pid, DialogTitle(button), 15000);
+    *edit = nullptr;
+    for (int i = 0; dlg && !*edit && i < 50; i++) {
         Sleep(200);
         EnumChildWindows(dlg, [](HWND h, LPARAM l) -> BOOL {
-            wchar_t c[64] = L"";
+            wchar_t c[64] = L"", pc[64] = L"";
             GetClassNameW(h, c, 64);
-            if (!wcscmp(c, L"Edit") && GetDlgCtrlID(h) == 1152) { *reinterpret_cast<HWND*>(l) = h; return FALSE; }
+            GetClassNameW(GetParent(h), pc, 64);
+            if (!wcscmp(c, L"Edit") && !wcscmp(pc, L"ComboBox") && IsWindowVisible(h)) { *reinterpret_cast<HWND*>(l) = h; return FALSE; }
             return TRUE;
-        }, reinterpret_cast<LPARAM>(&edit));
+        }, reinterpret_cast<LPARAM>(edit));
     }
-    if (!edit) { Check(false, "export folder picker found"); return false; }
+    if (!*edit) Check(false, "save dialog found");
     Sleep(500);
-    if (!folder.empty()) {
-        CreateDirectoryW(folder.c_str(), nullptr);
-        SendMessageW(edit, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(folder.c_str()));
-        if (accept) {   // 第一次確定只是進入輸入的資料夾，清空欄位後再確定一次才選取它
-            PostMessageW(dlg, WM_COMMAND, IDOK, 0);
-            Sleep(1500);
-            SendMessageW(edit, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L""));
-        }
-    }
+    return dlg;
+}
+
+static wstring EditText(HWND edit) {
+    wchar_t t[1024] = L"";
+    SendMessageW(edit, WM_GETTEXT, 1024, reinterpret_cast<LPARAM>(t));
+    return t;
+}
+static void Type(HWND edit, const wstring& text) { SendMessageW(edit, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(text.c_str())); }
+
+// 在另存新檔輸入 name（完整路徑；空字串表示用預設值）後存檔或取消
+static bool SaveAs(const Proc& p, HWND w, int button, const wstring& name, bool accept = true) {
+    HWND edit = nullptr;
+    HWND dlg = SaveDialog(p, w, button, &edit);
+    if (!edit) return false;
+    if (!name.empty()) Type(edit, name);
     Answer(dlg, accept ? IDOK : IDCANCEL);
     return true;
+}
+
+// 匯出到 folder，檔名用預設值
+static bool PickExportFolder(const Proc& p, HWND w, int button, const wstring& folder) {
+    CreateDirectoryW(folder.c_str(), nullptr);
+    return SaveAs(p, w, button, folder + L"\\116年行事曆");
+}
+
+// 對話框內建的覆寫詢問（工作對話框）
+static HWND NativePrompt(const Proc& p) { return FindDialog(p.pid, L"確認另存新檔", 10000); }
+static void Click(HWND task, int id) {
+    PostMessageW(task, TDM_CLICK_BUTTON, static_cast<WPARAM>(id), 0);
+    for (int i = 0; IsWindow(task) && IsWindowVisible(task) && i < 100; i++) Sleep(100);
 }
 
 // 等結果訊息框出現，回傳其文字後關閉（完成框回答「否」，不開啟資料夾）
@@ -376,42 +403,91 @@ static bool WaitBusy(HWND w) {
 
 static bool Has(const wstring& text, const wstring& part) { return text.find(part) != wstring::npos; }
 
-// 匯出位置、覆寫詢問、完成與失敗訊息
+static void WriteKeep(const wstring& path) {
+    FILE* f = nullptr;
+    if (!_wfopen_s(&f, path.c_str(), L"wb") && f) { fputs("keep", f); fclose(f); }
+}
+
+// 另存新檔的預設與自訂檔名、覆寫詢問、完成與失敗訊息
 static void TestExportDialogs(const Proc& p, HWND w, const wstring& root, const wstring& xml) {
     const wstring dir = root + L"\\ask", html = dir + L"\\116年行事曆.html";
+    CreateDirectoryW(dir.c_str(), nullptr);
     const wstring before = CtlText(w, ID_OUTDIR);
     const std::string saved = ReadAll(xml);
 
-    Check(PickExportFolder(p, w, ID_EXP_HTML, dir, false), "export button opens the folder picker");
+    Check(SaveAs(p, w, ID_EXP_HTML, dir + L"\\116年行事曆", false), "export button opens Save As");
     Sleep(1000);
     Check(CtlText(w, ID_OUTDIR) == before && ReadAll(xml) == saved && !Exists(html) && Enabled(w, ID_EXP_HTML)
-          && !FindDialog(p.pid, L"匯出完成", 0), "cancelling the picker does nothing");
+          && !FindDialog(p.pid, L"匯出完成", 0), "cancelling Save As does nothing");
 
     const wstring done = Export(p, w, ID_EXP_HTML, dir);
     Check(Has(done, L"匯出完成") && Has(done, html) && Has(done, L"開啟資料夾"), "completion lists the file and offers the folder");
     Check(CtlText(w, ID_OUTDIR) == dir && Has(Wide(ReadAll(xml)), dir), "chosen folder shown and saved");
     Check(Has(CtlText(w, ID_STATUS), html), "status line kept");
 
-    // 起始資料夾即目前的匯出資料夾：不輸入直接確定
-    const auto write = [&html]() {
-        FILE* f = nullptr;
-        if (!_wfopen_s(&f, html.c_str(), L"wb") && f) { fputs("keep", f); fclose(f); }
-    };
-    write();
-    PickExportFolder(p, w, ID_EXP_HTML, L"");
-    HWND ask = FindDialog(p.pid, L"確認覆寫", 15000);
-    Check(ask && Has(AllText(ask), html), "picker starts at the current folder; existing file prompts");
-    if (ask) Answer(ask, IDNO);
-    Sleep(1000);
-    Check(ReadAll(html) == "keep" && Enabled(w, ID_EXP_HTML) && !FindDialog(p.pid, L"匯出完成", 0) && Has(CtlText(w, ID_STATUS), L"已取消"), "declining keeps the file");
-
-    PickExportFolder(p, w, ID_EXP_HTML, dir);
-    ask = FindDialog(p.pid, L"確認覆寫", 15000);
-    if (ask) Answer(ask, IDYES);
+    // 不輸入直接存檔：預設檔名、起始資料夾為目前的匯出資料夾，同名時由對話框詢問
+    WriteKeep(html);
+    HWND edit = nullptr;
+    HWND dlg = SaveDialog(p, w, ID_EXP_HTML, &edit);
+    printf("  default file name = %ls\n", EditText(edit).c_str());
+    Check(Has(EditText(edit), L"116年行事曆"), "default file name");
+    PostMessageW(dlg, WM_COMMAND, IDOK, 0);
+    HWND ask = NativePrompt(p);
+    Check(ask != nullptr, "same name in the current folder prompts");
+    if (ask) Click(ask, IDNO);
+    Sleep(500);
+    Check(IsWindowVisible(dlg) && ReadAll(html) == "keep", "declining returns to Save As");
+    Answer(dlg, IDCANCEL);
+    Check(ReadAll(html) == "keep" && !FindDialog(p.pid, L"匯出完成", 0), "then cancel keeps the file");
+    dlg = SaveDialog(p, w, ID_EXP_HTML, &edit);
+    PostMessageW(dlg, WM_COMMAND, IDOK, 0);
+    ask = NativePrompt(p);
+    if (ask) Click(ask, IDYES);
     Check(ask && Has(Result(p, L"匯出完成"), html) && ReadAll(html) != "keep", "accepting overwrites the file");
 
-    const wstring png = Export(p, w, ID_EXP_PNG, root + L"\\ask_png");
-    Check(Has(png, L"116年行事曆_1.png") && Has(png, L"116年行事曆_2.png"), "PNG completion lists both files");
+    // 自訂檔名（中文、空格與多個句點）與另一個資料夾
+    const wstring named = root + L"\\ask_named", custom = named + L"\\我的 行事曆 v1.2";
+    CreateDirectoryW(named.c_str(), nullptr);
+    SaveAs(p, w, ID_EXP_HTML, custom);
+    Check(Has(Result(p, L"匯出完成"), custom + L".html") && Exists(custom + L".html") && Files(named).size() == 1
+          && CtlText(w, ID_OUTDIR) == named, "custom name writes exactly that HTML file");
+    SaveAs(p, w, ID_EXP_PDF, custom);
+    Check(Has(Result(p, L"匯出完成"), custom + L".pdf") && ReadAll(custom + L".pdf").compare(0, 5, "%PDF-") == 0 && Files(named).size() == 2,
+          "custom name writes exactly that PDF file");
+
+    // 輸入其他副檔名：補上 .html，補上後的檔案已存在時自行詢問
+    const wstring other = named + L"\\note.txt";
+    WriteKeep(other + L".html");
+    SaveAs(p, w, ID_EXP_HTML, other);
+    ask = FindDialog(p.pid, L"確認覆寫", 15000);
+    Check(ask && Has(AllText(ask), other + L".html"), "appended extension: existing file prompts");
+    if (ask) Answer(ask, IDNO);
+    Sleep(500);
+    Check(ReadAll(other + L".html") == "keep" && !Exists(other) && Has(CtlText(w, ID_STATUS), L"已取消"), "appended extension: declining keeps the file");
+
+    // PNG：寫出 _1、_2；單獨的同名 .png 不詢問也不更動
+    const wstring pics = root + L"\\ask_png", stem = pics + L"\\年曆.2027", one = stem + L"_1.png", two = stem + L"_2.png";
+    CreateDirectoryW(pics.c_str(), nullptr);
+    WriteKeep(stem + L".png");
+    SaveAs(p, w, ID_EXP_PNG, stem);
+    const wstring png = Result(p, L"匯出完成");
+    Check(Has(png, one) && Has(png, two) && IsA4Png(ReadAll(one)) && IsA4Png(ReadAll(two)) && ReadAll(stem + L".png") == "keep" && Files(pics).size() == 3,
+          "PNG writes name_1 and name_2 and leaves name.png alone");
+
+    WriteKeep(two);
+    SaveAs(p, w, ID_EXP_HTML, dir + L"\\116年行事曆", false);   // 只為確認取消不改資料夾
+    CreateDirectoryW((root + L"\\elsewhere").c_str(), nullptr);
+    Export(p, w, ID_EXP_HTML, root + L"\\elsewhere");
+    SaveAs(p, w, ID_EXP_PNG, stem + L".png");
+    ask = FindDialog(p.pid, L"確認覆寫", 15000);
+    Check(ask && Has(AllText(ask), one) && Has(AllText(ask), two), "existing PNG pages prompt");
+    if (ask) Answer(ask, IDNO);
+    Sleep(500);
+    Check(ReadAll(two) == "keep" && CtlText(w, ID_OUTDIR) == root + L"\\elsewhere" && Enabled(w, ID_EXP_PNG), "declining keeps pages and folder");
+    SaveAs(p, w, ID_EXP_PNG, stem);
+    ask = FindDialog(p.pid, L"確認覆寫", 15000);
+    if (ask) Answer(ask, IDYES);
+    Check(ask && Has(Result(p, L"匯出完成"), two) && IsA4Png(ReadAll(two)) && CtlText(w, ID_OUTDIR) == pics, "accepting overwrites the pages");
 
     // 第二頁的檔名被資料夾占用：失敗訊息列出原因與已寫出的第一頁
     const wstring part = root + L"\\ask_fail", second = part + L"\\116年行事曆_2.png";
@@ -582,8 +658,9 @@ static void TestDrag(const Proc& p, HWND w, const wstring& build, const wstring&
     Check(XmlOrder(xml, start) && ListSel(w) == 0, "drag last row to the top");
 
     Mouse(w, WM_LBUTTONDOWN, ListPoint(w, 1, 50));
-    Mouse(w, WM_MOUSEMOVE, ListPoint(w, 1, 51));
-    Mouse(w, WM_LBUTTONUP, ListPoint(w, 1, 51));
+    const LPARAM nudged = ListPoint(w, 1, 50) + 2;   // 右移 2 像素
+    Mouse(w, WM_MOUSEMOVE, nudged);
+    Mouse(w, WM_LBUTTONUP, nudged);
     Check(XmlOrder(xml, start) && ListSel(w) == 1 && Buttons(w, true, true, true, true), "movement below the drag threshold only selects");
 
     Mouse(w, WM_LBUTTONDOWN, ListPoint(w, 0, 50));
@@ -823,6 +900,98 @@ static void CheckLayout(HWND w, const wstring& build, int mode, int images) {
     Check(ok, "each month shows its own image colour");
 }
 
+static bool Inside(HWND w, int id);
+static void ShotPages(HWND w, const wstring& build, const wstring& suffix);
+struct Arrangement { int cols = 0, tile = 0, tall = 0; bool inside = true, centred = false; };
+// 縮圖檢視目前的排列
+static Arrangement Tiles(HWND w) {
+    Sleep(400);
+    Arrangement out;
+    RECT client = {};
+    GetClientRect(GetDlgItem(w, ID_WM_LIST), &client);
+    const int n = static_cast<int>(Rows(w).size());
+    int left = 1 << 30, right = 0;
+    for (int i = 0; i < n; i++) {
+        const RECT r = ItemRect(w, i);
+        if (r.top == ItemRect(w, 0).top) out.cols++;
+        if (!i) { out.tile = r.right - r.left; out.tall = r.bottom - r.top; }
+        out.inside = out.inside && r.left >= 0 && r.top >= 0 && r.right <= client.right && r.bottom <= client.bottom;
+        left = std::min<int>(left, r.left);
+        right = std::max<int>(right, r.right);
+    }
+    const int gap = left - (client.right - right);
+    out.centred = gap <= 30 && gap >= -30;   // 容許捲軸寬度
+    printf("  tiles: %d images, %d columns, %d x %d in %ld x %ld\n", n, out.cols, out.tile, out.tall, client.right, client.bottom);
+    return out;
+}
+
+static void Resize(HWND w, int width, int height) {
+    ShowWindow(w, SW_RESTORE);
+    SetWindowPos(w, nullptr, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER);
+}
+
+// 底圖區的控制項在視窗內且下拉選單不蓋住說明文字與按鈕
+static bool AreaClean(HWND w) {
+    RECT view, name, clear, list;
+    GetWindowRect(GetDlgItem(w, ID_WM_VIEW), &view);
+    GetWindowRect(GetDlgItem(w, ID_WM_NAME), &name);
+    GetWindowRect(GetDlgItem(w, ID_WM_CLEAR), &clear);
+    GetWindowRect(GetDlgItem(w, ID_WM_LIST), &list);
+    RECT overlap;
+    bool ok = !IntersectRect(&overlap, &view, &name) && !IntersectRect(&overlap, &view, &clear) && !IntersectRect(&overlap, &clear, &list);
+    for (int id : { ID_WM_VIEW, ID_WM_NAME, ID_WM_CLEAR, ID_WM_FIT, ID_WM_LIST, ID_DATAPATH }) ok = ok && Inside(w, id);
+    return ok;
+}
+
+// 縮圖隨視窗大小縮放並重新排列；1、5、12 張各取最小與最大化畫面
+static void TestReflow(const Proc& p, HWND w, const wstring& build, const wstring& dir) {
+    RECT before;
+    GetWindowRect(w, &before);
+    Tab(w, kTabImport);
+    for (const int n : { 1, 5, 12 }) {
+        Command(w, ID_WM_CLEAR);
+        std::wstring files;
+        for (int i = 0; i < n; i++) files += L"\"" + dir + L"\\" + std::to_wstring(i + 1) + L".png\" ";
+        OpenFile(p, w, ID_WM_IMPORT, files);
+        for (int i = 0; i < 100 && static_cast<int>(Rows(w).size()) != n; i++) Sleep(200);
+        Resize(w, 400, 400);   // 受最小尺寸限制
+        const Arrangement atMin = Tiles(w);
+        const bool cleanMin = AreaClean(w);
+        Shot(w, build + L"\\shot_tiles" + std::to_wstring(n) + L"_min.png");
+        ShowWindow(w, SW_MAXIMIZE);
+        const Arrangement atMax = Tiles(w);
+        Shot(w, build + L"\\shot_tiles" + std::to_wstring(n) + L"_max.png");
+        Check(atMax.tile > atMin.tile && atMax.tall > atMin.tall, "tiles grow when the window is maximized");
+        Check(atMax.inside && atMax.centred && atMin.centred, "maximized: every tile visible in a centred grid");
+        Check(cleanMin && AreaClean(w), "watermark area has no overlap or clipping");
+        if (n == 5) ShotPages(w, build, L"_max");   // 其他頁籤的最大化畫面
+        if (n == 12) {
+            Check(atMin.cols == 6 && !atMin.inside && atMax.cols >= 4 && atMax.tall >= 2 * atMin.tall, "12 images: columns reflow and scroll at minimum size");
+            Resize(w, 700, 1000);
+            const Arrangement narrow = Tiles(w);
+            Check(narrow.cols != atMax.cols && narrow.inside, "column count follows the window shape");
+            // 重新排列後的鍵盤與拖曳
+            Pick(w, 0);
+            SendMessageW(GetDlgItem(w, ID_WM_LIST), WM_KEYDOWN, VK_DOWN, 0);
+            Check(ListSel(w) == narrow.cols, "down arrow follows the new column count");
+            SendMessageW(GetDlgItem(w, ID_WM_LIST), WM_KEYDOWN, VK_UP, 0);
+            Check(ListSel(w) == 0, "up arrow returns");
+            DragRow(w, 0, ListPoint(w, 11, 80));
+            Check(Rows(w).size() == 12 && Rows(w)[11] == L"12 月　1.png" && ListSel(w) == 11, "drag works after reflow");
+            DragRow(w, 11, ListPoint(w, 0, 20));
+            Check(Rows(w)[0] == L"1 月　1.png", "drag back after reflow");
+            Pick(w, 11);
+            Resize(w, 400, 400);
+            const RECT last = ItemRect(w, 11);
+            RECT client = {};
+            GetClientRect(GetDlgItem(w, ID_WM_LIST), &client);
+            Check(last.top >= 0 && last.bottom <= client.bottom, "selection stays visible after shrinking");
+        }
+    }
+    Command(w, ID_WM_CLEAR);
+    Resize(w, before.right - before.left, before.bottom - before.top);
+}
+
 // 12 張純色圖檔：匯入後在四種版面逐月檢查；只匯入 3 張時 4–12 月沒有底圖
 static void TestMonthColours(const wstring& root, const wstring& build, const wstring& csv) {
     const wstring dir = root + L"\\colour";
@@ -842,13 +1011,7 @@ static void TestMonthColours(const wstring& root, const wstring& build, const ws
     Command(w, ID_WM_CLEAR);
     Select(w, ID_WM_OPACITY, 11);   // 60%
     Select(w, ID_WM_FIT, 1);
-    {   // 5 張的縮圖畫面
-        std::wstring five;
-        for (int i = 0; i < 5; i++) five += L"\"" + dir + L"\\" + std::to_wstring(i + 1) + L".png\" ";
-        OpenFile(p, w, ID_WM_IMPORT, five);
-        for (int i = 0; i < 100 && Rows(w).size() != 5; i++) Sleep(200);
-        Check(Rows(w).size() == 5 && Shot(w, build + L"\\shot_import_5.png"), "PrintWindow five thumbnails");
-    }
+    TestReflow(p, w, build, dir);
     const int count[2] = { 3, 12 };
     for (int round = 0; round < 2; round++) {
         Command(w, ID_WM_CLEAR);

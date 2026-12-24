@@ -234,21 +234,20 @@ static bool WritePngs(const std::wstring& pdfPath, const std::wstring& stem, std
     return true;
 }
 
-// 匯出資料夾的完整路徑（結尾不含反斜線）與檔名主體
-static bool ExportStem(int year, const std::wstring& outDir, std::wstring& dir, std::wstring& stem) {
-    dir.assign(32768, L'\0');
+std::wstring DefaultName(int year) { return std::to_wstring(year - 1911) + L"年行事曆"; }
+
+bool DefaultStem(int year, const std::wstring& outDir, std::wstring& stem) {
+    std::wstring dir(32768, L'\0');
     DWORD n = GetFullPathNameW(outDir.c_str(), static_cast<DWORD>(dir.size()), &dir[0], nullptr);
     if (!n || n >= dir.size()) return false;
     dir.resize(n);
     while (!dir.empty() && dir.back() == L'\\') dir.pop_back();
-    stem = dir + L"\\" + std::to_wstring(year - 1911) + L"年行事曆";
+    stem = dir + L"\\" + DefaultName(year);
     return true;
 }
 
-std::vector<std::wstring> ExportTargets(int year, const std::wstring& outDir, bool html, bool pdf, bool png) {
+std::vector<std::wstring> ExportTargets(const std::wstring& stem, bool html, bool pdf, bool png) {
     std::vector<std::wstring> paths;
-    std::wstring dir, stem;
-    if (!ExportStem(year, outDir, dir, stem)) return paths;
     if (html) paths.push_back(stem + L".html");
     if (pdf) paths.push_back(stem + L".pdf");
     if (png) {
@@ -258,7 +257,7 @@ std::vector<std::wstring> ExportTargets(int year, const std::wstring& outDir, bo
     return paths;
 }
 
-int ExportAll(const Calendar& cal, const std::wstring& outDir, bool html, bool pdf, bool png,
+int ExportAll(const Calendar& cal, const std::wstring& stem, bool html, bool pdf, bool png,
               const std::wstring& edgeOverride, std::wstring& message, const Watermark* wm, ExportReport* report) {
     ExportReport local;
     ExportReport& out = report ? *report : local;
@@ -266,9 +265,7 @@ int ExportAll(const Calendar& cal, const std::wstring& outDir, bool html, bool p
     std::wstring warning, err;
     if (!RenderHtml(cal, page, warning, err, wm)) { message = err; return kExportHtmlFail; }
 
-    std::wstring dir, stem;
-    if (!ExportStem(cal.year, outDir, dir, stem)) { message = L"匯出資料夾路徑無效"; return kExportHtmlFail; }
-    SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+    SHCreateDirectoryExW(nullptr, stem.substr(0, stem.find_last_of(L'\\')).c_str(), nullptr);
     out.warning = warning;
 
     message.clear();
